@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="ictc-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#172234"/>
+      <stop offset="100%" stop-color="#0b1019"/>
+    </linearGradient>
+    <linearGradient id="ictc-ring" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#f2a93b"/>
+    </linearGradient>
+    <linearGradient id="ictc-wave" x1="16" y1="32" x2="48" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f2a93b"/>
+    </linearGradient>
+  </defs>
+  <polygon points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5" fill="url(#ictc-bg)" stroke="url(#ictc-ring)" stroke-width="3"/>
+  <polygon points="32,10 51,21 51,43 32,54 13,43 13,21" fill="none" stroke="rgba(56,189,248,0.22)" stroke-width="1"/>
+  <rect x="18" y="27" width="3.5" height="10" rx="1.75" fill="#38bdf8"/>
+  <rect x="24" y="21" width="3.5" height="22" rx="1.75" fill="#7dd3fc"/>
+  <rect x="30.25" y="15" width="3.5" height="34" rx="1.75" fill="url(#ictc-wave)"/>
+  <rect x="36.5" y="21" width="3.5" height="22" rx="1.75" fill="#fbbf24"/>
+  <rect x="42.5" y="27" width="3.5" height="10" rx="1.75" fill="#f2a93b"/>
+</svg>
