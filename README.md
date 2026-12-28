@@ -33,8 +33,8 @@
 ## 💻 Tải bản cài đặt Windows PC
 
 Tải trực tiếp bộ cài đặt `.exe` mới nhất tại trang **[GitHub Releases](https://github.com/huyictc-source/ictc-sonicforge-studio/releases)**:
-- `ICTC-SonicForge-2.0.0-x64-nsis.exe` — Bộ cài đặt chuẩn Windows (khuyên dùng)
-- `ICTC-SonicForge-2.0.0-x64-portable.exe` — Bản chạy ngay không cần cài đặt
+- `ICTC-SonicForge-Setup-2.0.0.exe` — Bộ cài đặt chuẩn Windows (khuyên dùng)
+- `ICTC-SonicForge-Portable-2.0.0.exe` — Bản chạy ngay không cần cài đặt
 
 ---
 
