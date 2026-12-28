@@ -1,6 +1,6 @@
 import type { StudioPreset } from './types';
 
-export const APP_VERSION = '2.1.0';
+export const APP_VERSION = '2.2.0';
 export const DEFAULT_GITHUB_REPO = 'huyictc-source/ictc-sonicforge-studio';
 
 export interface IctcSettings {
@@ -35,6 +35,14 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '2.2.0',
+    date: '2026-12-28',
+    highlights: [
+      'Thêm tính năng Auto Hoàn Hảo (1-Click Studio AI Mastering 7 tầng): khử DC & âm nổ P/B/T, khử click miệng bằng nội suy bậc 3, khử ồn phổ STFT Ephraim-Malah Wiener (MMSE), cân bằng âm tiết Syllabic AGC, khớp phổ phát thanh, tối ưu khoảng lặng và 4x Oversampled True-Peak Limiter (-1.0 dBTP) chuẩn -16/-14 LUFS.',
+      'Báo cáo so sánh Trước / Sau (Before vs After) kèm nghe thử đối chiếu A/B trực tiếp và Undo/Redo.',
+    ],
+  },
   {
     version: '2.1.0',
     date: '2026-12-28',

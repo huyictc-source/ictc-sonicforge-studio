@@ -1,7 +1,7 @@
 {
   "name": "ictc-sonicforge-studio",
   "private": true,
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "ICTC SonicForge — AI Broadcast & Pro Audio FX Studio for MC, Announcers, Podcasters, and Audio Creators",
   "author": "ICTC Ecosystem (huyictc-source)",
   "main": "electron/main.cjs",

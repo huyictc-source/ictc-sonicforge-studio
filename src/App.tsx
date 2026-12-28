@@ -65,6 +65,7 @@ import {
 } from './audio/types';
 import { analyzeVoiceBuffer, prescribeBroadcastParams } from './audio/voiceDoctor';
 import { AiDirectorDrawer } from './components/AiDirectorDrawer';
+import { AutoPerfectModal } from './components/AutoPerfectModal';
 import { BatchModal } from './components/BatchModal';
 import { BgmDuckingDeck } from './components/BgmDuckingDeck';
 import { BroadcastConsole } from './components/BroadcastConsole';
@@ -162,6 +163,7 @@ export function App() {
   const [updateInfo, setUpdateInfo] = useState<ReleaseUpdateInfo | null>(null);
   const [desktopUpdater, setDesktopUpdater] = useState<DesktopUpdaterStatus>({ state: 'idle' });
   const [batchOpen, setBatchOpen] = useState(false);
+  const [autoPerfectOpen, setAutoPerfectOpen] = useState(false);
 
   // Presets & Export Format
   const [userPresets, setUserPresets] = useState<StudioPreset[]>(() => loadUserPresets());
@@ -293,6 +295,7 @@ export function App() {
         !settingsOpen &&
         !aiDrawerOpen &&
         !batchOpen &&
+        !autoPerfectOpen &&
         document.activeElement?.tagName !== 'INPUT' &&
         document.activeElement?.tagName !== 'SELECT'
       ) {
@@ -308,7 +311,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sourceMode, audioBuffer, saveModalOpen, settingsOpen, aiDrawerOpen, batchOpen]);
+  }, [sourceMode, audioBuffer, saveModalOpen, settingsOpen, aiDrawerOpen, batchOpen, autoPerfectOpen]);
 
   const handleUpdateSettings = useCallback((next: IctcSettings) => {
     setSettings(next);
@@ -1206,6 +1209,7 @@ export function App() {
           onTrimSelection={handleTrimSelection}
           onApplyFade={handleApplyFade}
           onAiTrimSilence={handleAiTrimSilence}
+          onOpenAutoPerfect={() => setAutoPerfectOpen(true)}
           onNormalizeLufs={handleNormalizeLufs}
           onUndo={handleUndo}
           onRedo={handleRedo}
@@ -1388,6 +1392,18 @@ export function App() {
           openSettingsTab('license');
         }}
       />
+
+      {/* Auto Perfect 7-Stage Studio AI Mastering Modal */}
+      {autoPerfectOpen && (
+        <AutoPerfectModal
+          open={autoPerfectOpen}
+          audioBuffer={audioBuffer}
+          fileName={fileName}
+          defaultStyle={broadcastStyle}
+          onClose={() => setAutoPerfectOpen(false)}
+          onApplyBuffer={(buf, summary) => pushBufferEdit(buf, summary)}
+        />
+      )}
 
       {/* Batch Processor Modal */}
       {batchOpen && (

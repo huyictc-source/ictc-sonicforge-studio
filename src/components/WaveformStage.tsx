@@ -43,6 +43,7 @@ interface WaveformStageProps {
   onTrimSelection: () => void;
   onApplyFade: () => void;
   onAiTrimSilence: () => void;
+  onOpenAutoPerfect: () => void;
   onNormalizeLufs: (targetLufs: number) => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -80,6 +81,7 @@ export const WaveformStage: React.FC<WaveformStageProps> = ({
   onTrimSelection,
   onApplyFade,
   onAiTrimSilence,
+  onOpenAutoPerfect,
   onNormalizeLufs,
   onUndo,
   onRedo,
@@ -359,6 +361,15 @@ export const WaveformStage: React.FC<WaveformStageProps> = ({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="hw-btn primary"
+                    style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+                    onClick={onOpenAutoPerfect}
+                    title="Auto Hoàn Hảo 7 tầng AI DSP (STFT Wiener, De-Click, De-Pop, Syllabic AGC, 4x True-Peak -16/-14 LUFS)"
+                  >
+                    <Sparkles size={11} /> Auto Hoàn Hảo
+                  </button>
                   <button
                     type="button"
                     className="hw-btn"
