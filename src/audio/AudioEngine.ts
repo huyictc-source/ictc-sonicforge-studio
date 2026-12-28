@@ -2,18 +2,24 @@ import { loadRnnoise, RnnoiseWorkletNode } from '@sapphi-red/web-noise-suppresso
 import rnnoiseWorkletUrl from '@sapphi-red/web-noise-suppressor/rnnoiseWorklet.js?url';
 import rnnoiseWasmUrl from '@sapphi-red/web-noise-suppressor/rnnoise.wasm?url';
 import rnnoiseSimdWasmUrl from '@sapphi-red/web-noise-suppressor/rnnoise_simd.wasm?url';
+import { aiTrimDeadAir, normalizeBufferLufs } from './bufferEditor';
 import {
   createDistortionCurve,
   createImpulseResponse,
   dbToGain,
+  encodeMp3,
   encodeWav,
   gainToDb,
   semitonesToRate,
 } from './dspHelpers';
 import { DEFAULT_FX_PARAMS } from './presets';
 import {
+  DEFAULT_BGM_PARAMS,
   DEFAULT_CHAIN_ORDER,
   type AiDenoiseStatus,
+  type AudioDeviceOption,
+  type BgmParams,
+  type ExportFormat,
   type FxChainParams,
   type FxModuleId,
   type MeterData,
@@ -52,16 +58,27 @@ export class AudioEngine {
   private ctx: AudioContext | null = null;
   private isInitialized = false;
 
-  // Buses
+  // Core Buses
   private sourceBus!: GainNode;
   private fxChainIn!: GainNode;
   private fxChainOut!: GainNode;
   private bypassDryGain!: GainNode;
   private bypassWetGain!: GainNode;
   private vocalRiderGain!: GainNode;
+  private voiceAnalyser!: AnalyserNode;
+  private voiceTimeData!: Float32Array<ArrayBuffer>;
   private masterGain!: GainNode;
   private safetyLimiter!: DynamicsCompressorNode;
   private monitorGain!: GainNode;
+
+  // BGM Track & AI Auto-Ducking Bus
+  private bgmBuffer: AudioBuffer | null = null;
+  private bgmSource: AudioBufferSourceNode | null = null;
+  private bgmVolGain!: GainNode;
+  private bgmDuckGain!: GainNode;
+  private bgmParams: BgmParams = { ...DEFAULT_BGM_PARAMS };
+  private bgmIsPlaying = false;
+  private bgmCurrentDuckDb = 0;
 
   // Analyzers & Metering
   private masterAnalyser!: AnalyserNode;
@@ -73,39 +90,48 @@ export class AudioEngine {
   private gateAnalyser!: AnalyserNode;
   private gateTimeData!: Float32Array<ArrayBuffer>;
 
-  // FX Modules (10)
+  // FX Modules (11)
   private modules!: Record<FxModuleId, ModuleWrapper>;
 
-  // 1. AI Neural Denoise (RNNoise WASM)
+  // 1. AI Neural Denoise
   private aiDenoiseStatus: AiDenoiseStatus = 'idle';
   private aiDenoiseFallbackFilter!: BiquadFilterNode;
   private aiDenoiseWetMix!: GainNode;
   private aiDenoiseDryMix!: GainNode;
 
-  // 2. Gate nodes
+  // 2. AI De-Reverb (Room Tail Suppressor)
+  private deReverbAnalyser!: AnalyserNode;
+  private deReverbTimeData!: Float32Array<ArrayBuffer>;
+  private deReverbNotch!: BiquadFilterNode;
+  private deReverbGain!: GainNode;
+  private deReverbCurrentRedDb = 0;
+  private deReverbFastEnv = 0;
+  private deReverbSlowEnv = 0;
+
+  // 3. Gate
   private gateHpf!: BiquadFilterNode;
   private gateLpf!: BiquadFilterNode;
   private gateGain!: GainNode;
   private gateOpen = true;
 
-  // 3. EQ nodes
+  // 4. EQ
   private eqLow!: BiquadFilterNode;
   private eqLowMid!: BiquadFilterNode;
   private eqHighMid!: BiquadFilterNode;
   private eqHigh!: BiquadFilterNode;
 
-  // 4. De-Esser nodes (split-band)
+  // 5. De-Esser
   private deEssLowPass!: BiquadFilterNode;
   private deEssHighPass!: BiquadFilterNode;
   private deEssComp!: DynamicsCompressorNode;
   private deEssWetMix!: GainNode;
   private deEssDryMix!: GainNode;
 
-  // 5. Compressor nodes
+  // 6. Compressor
   private compNode!: DynamicsCompressorNode;
   private compMakeup!: GainNode;
 
-  // 6. Vocal Exciter nodes
+  // 7. Vocal Exciter
   private excWarmFilter!: BiquadFilterNode;
   private excWarmShaper!: WaveShaperNode;
   private excWarmGain!: GainNode;
@@ -115,13 +141,13 @@ export class AudioEngine {
   private excDryMix!: GainNode;
   private excWetBus!: GainNode;
 
-  // 7. Saturation nodes
+  // 8. Saturation
   private satShaper!: WaveShaperNode;
   private satTone!: BiquadFilterNode;
   private satWetMix!: GainNode;
   private satDryMix!: GainNode;
 
-  // 8. Chorus nodes
+  // 9. Chorus
   private chorusDelayL!: DelayNode;
   private chorusDelayR!: DelayNode;
   private chorusLfo!: OscillatorNode;
@@ -132,7 +158,7 @@ export class AudioEngine {
   private chorusWetMix!: GainNode;
   private chorusDryMix!: GainNode;
 
-  // 9. Delay nodes
+  // 10. Delay
   private delayL!: DelayNode;
   private delayR!: DelayNode;
   private delayFbL!: GainNode;
@@ -143,7 +169,7 @@ export class AudioEngine {
   private delayDryMix!: GainNode;
   private delayPingPong = true;
 
-  // 10. Reverb nodes
+  // 11. Reverb
   private reverbPreDelay!: DelayNode;
   private reverbConvolver!: ConvolverNode;
   private reverbDamp!: BiquadFilterNode;
@@ -155,7 +181,7 @@ export class AudioEngine {
   private params: FxChainParams = structuredClone(DEFAULT_FX_PARAMS);
   private chainOrder: FxModuleId[] = [...DEFAULT_CHAIN_ORDER];
   private globalBypass = false;
-  private fxIntensity = 1.0; // 0 to 1
+  private fxIntensity = 1.0;
   private aiVocalRiderEnabled = false;
   private vocalRiderCurrentDb = 0;
   private lufsWindow: number[] = [];
@@ -174,7 +200,7 @@ export class AudioEngine {
   private pausedOffset = 0;
   private onPlaybackEndedCallback: (() => void) | null = null;
 
-  // Mic & Recording state
+  // Mic, Output Sink & Recording state
   private micStream: MediaStream | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
   private recordDest: MediaStreamAudioDestinationNode | null = null;
@@ -182,8 +208,8 @@ export class AudioEngine {
   private recordedChunks: Blob[] = [];
   private isRecording = false;
   private sourceMode: 'file' | 'mic' = 'file';
+  private selectedOutputDeviceId = 'default';
 
-  // Peak clip latch
   private clipped = false;
 
   public ensureInitialized(): AudioContext {
@@ -194,7 +220,6 @@ export class AudioEngine {
       return this.ctx;
     }
 
-    // 48 kHz for native RNNoise 10ms frame processing
     let ctx: AudioContext;
     try {
       ctx = new AudioContext({ sampleRate: 48000 });
@@ -210,9 +235,19 @@ export class AudioEngine {
     this.bypassDryGain = ctx.createGain();
     this.bypassWetGain = ctx.createGain();
     this.vocalRiderGain = ctx.createGain();
+    this.voiceAnalyser = ctx.createAnalyser();
+    this.voiceAnalyser.fftSize = 512;
+    this.voiceTimeData = new Float32Array(new ArrayBuffer(512 * 4));
     this.masterGain = ctx.createGain();
     this.safetyLimiter = ctx.createDynamicsCompressor();
     this.monitorGain = ctx.createGain();
+
+    // BGM bus (bypasses vocal FX chain, ducks under voice, feeds safety limiter)
+    this.bgmVolGain = ctx.createGain();
+    this.bgmVolGain.gain.value = this.bgmParams.volume;
+    this.bgmDuckGain = ctx.createGain();
+    this.bgmVolGain.connect(this.bgmDuckGain);
+    this.bgmDuckGain.connect(this.safetyLimiter);
 
     // Brickwall safety limiter (-0.8 dBTP)
     this.safetyLimiter.threshold.value = -0.8;
@@ -238,9 +273,14 @@ export class AudioEngine {
     this.gateAnalyser.fftSize = 512;
     this.gateTimeData = new Float32Array(new ArrayBuffer(512 * 4));
 
-    // Build all 10 FX modules
+    this.deReverbAnalyser = ctx.createAnalyser();
+    this.deReverbAnalyser.fftSize = 512;
+    this.deReverbTimeData = new Float32Array(new ArrayBuffer(512 * 4));
+
+    // Build all 11 FX modules
     this.modules = {
       aiDenoise: this.buildAiDenoiseModule(ctx),
+      deReverb: this.buildDeReverbModule(ctx),
       gate: this.buildGateModule(ctx),
       eq: this.buildEqModule(ctx),
       deEsser: this.buildDeEsserModule(ctx),
@@ -260,6 +300,7 @@ export class AudioEngine {
 
     this.bypassDryGain.connect(this.vocalRiderGain);
     this.bypassWetGain.connect(this.vocalRiderGain);
+    this.vocalRiderGain.connect(this.voiceAnalyser);
     this.vocalRiderGain.connect(this.masterGain);
 
     this.masterGain.connect(this.safetyLimiter);
@@ -279,18 +320,104 @@ export class AudioEngine {
     this.applyAllParams();
     this.updateGlobalMix();
 
-    // Load RNNoise WASM AudioWorklet asynchronously
-    void this.initRnnoiseWorklet(ctx);
+    if (this.selectedOutputDeviceId && this.selectedOutputDeviceId !== 'default') {
+      void this.setOutputDevice(this.selectedOutputDeviceId);
+    }
 
+    void this.initRnnoiseWorklet(ctx);
     return ctx;
   }
+
+  // --- Audio Device Enumeration & Virtual Mic Output Routing ---
+
+  public async enumerateAudioDevices(): Promise<AudioDeviceOption[]> {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const virtualRe = /(vb-audio|cable|virtual|voicemeeter|blackhole|obs|loopback)/i;
+    return devices
+      .filter((d) => d.kind === 'audioinput' || d.kind === 'audiooutput')
+      .map((d, idx) => {
+        const label =
+          d.label ||
+          (d.kind === 'audioinput' ? `Microphone ${idx + 1}` : `Speaker / Output ${idx + 1}`);
+        return {
+          deviceId: d.deviceId,
+          label,
+          kind: d.kind as 'audioinput' | 'audiooutput',
+          isVirtualCable: virtualRe.test(label),
+        };
+      });
+  }
+
+  public async setOutputDevice(deviceId: string): Promise<boolean> {
+    this.selectedOutputDeviceId = deviceId || 'default';
+    if (!this.ctx) return true;
+    const ctxWithSink = this.ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
+    if (typeof ctxWithSink.setSinkId === 'function') {
+      try {
+        await ctxWithSink.setSinkId(this.selectedOutputDeviceId === 'default' ? '' : this.selectedOutputDeviceId);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  // --- BGM Track & AI Auto-Ducking ---
+
+  public setBgmBuffer(buffer: AudioBuffer | null): void {
+    this.stopBgm();
+    this.bgmBuffer = buffer;
+  }
+
+  public setBgmParams(next: BgmParams): void {
+    this.bgmParams = { ...next };
+    if (this.ctx && this.isInitialized) {
+      this.bgmVolGain.gain.setTargetAtTime(next.volume, this.ctx.currentTime, 0.02);
+      if (!next.duckingEnabled) {
+        this.bgmCurrentDuckDb = 0;
+        this.bgmDuckGain.gain.setTargetAtTime(1, this.ctx.currentTime, 0.05);
+      }
+    }
+  }
+
+  public playBgm(): void {
+    if (!this.bgmBuffer) return;
+    const ctx = this.ensureInitialized();
+    this.stopBgm();
+    const src = ctx.createBufferSource();
+    src.buffer = this.bgmBuffer;
+    src.loop = true;
+    src.connect(this.bgmVolGain);
+    src.start(0);
+    this.bgmSource = src;
+    this.bgmIsPlaying = true;
+  }
+
+  public stopBgm(): void {
+    if (this.bgmSource) {
+      try {
+        this.bgmSource.stop();
+        this.bgmSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.bgmSource = null;
+    }
+    this.bgmIsPlaying = false;
+  }
+
+  public getBgmIsPlaying(): boolean {
+    return this.bgmIsPlaying;
+  }
+
+  // --- FX Module Builders ---
 
   private buildAiDenoiseModule(ctx: AudioContext): ModuleWrapper {
     const mod = createModuleWrapper(ctx);
     this.aiDenoiseDryMix = ctx.createGain();
     this.aiDenoiseWetMix = ctx.createGain();
-
-    // Immediate safe spectral cleanup fallback while RNNoise WASM loads
     this.aiDenoiseFallbackFilter = ctx.createBiquadFilter();
     this.aiDenoiseFallbackFilter.type = 'highpass';
     this.aiDenoiseFallbackFilter.frequency.value = 85;
@@ -333,6 +460,23 @@ export class AudioEngine {
     } catch {
       this.aiDenoiseStatus = 'fallback';
     }
+  }
+
+  private buildDeReverbModule(ctx: AudioContext): ModuleWrapper {
+    const mod = createModuleWrapper(ctx);
+    // Subtle room-resonance de-ringing notch + envelope-following tail clamp gain
+    this.deReverbNotch = ctx.createBiquadFilter();
+    this.deReverbNotch.type = 'peaking';
+    this.deReverbNotch.frequency.value = 520;
+    this.deReverbNotch.Q.value = 1.4;
+    this.deReverbNotch.gain.value = -2.2;
+
+    this.deReverbGain = ctx.createGain();
+    mod.input.connect(this.deReverbAnalyser);
+    mod.input.connect(this.deReverbNotch);
+    this.deReverbNotch.connect(this.deReverbGain);
+    this.deReverbGain.connect(mod.wet);
+    return mod;
   }
 
   private buildGateModule(ctx: AudioContext): ModuleWrapper {
@@ -386,7 +530,6 @@ export class AudioEngine {
     this.deEssDryMix = ctx.createGain();
     this.deEssWetMix = ctx.createGain();
 
-    // Split-band recombine -> deEssWetMix
     mod.input.connect(this.deEssDryMix);
     this.deEssDryMix.connect(mod.wet);
 
@@ -413,11 +556,9 @@ export class AudioEngine {
 
   private buildExciterModule(ctx: AudioContext): ModuleWrapper {
     const mod = createModuleWrapper(ctx);
-
     this.excDryMix = ctx.createGain();
     this.excWetBus = ctx.createGain();
 
-    // Chest Warmth Path (100-220 Hz)
     this.excWarmFilter = ctx.createBiquadFilter();
     this.excWarmFilter.type = 'bandpass';
     this.excWarmFilter.Q.value = 0.9;
@@ -426,7 +567,6 @@ export class AudioEngine {
     this.excWarmShaper.curve = createDistortionCurve('tube', 38);
     this.excWarmGain = ctx.createGain();
 
-    // Broadcast Air Path (> 7.5 kHz)
     this.excAirFilter = ctx.createBiquadFilter();
     this.excAirFilter.type = 'highpass';
     this.excAirFilter.frequency.value = 7500;
@@ -652,12 +792,16 @@ export class AudioEngine {
     this.aiDenoiseWetMix.gain.setTargetAtTime(p.aiDenoise.strength, now, tc);
     this.aiDenoiseDryMix.gain.setTargetAtTime(1 - p.aiDenoise.strength, now, tc);
 
-    // 2. Gate & Filter
+    // 2. AI De-Reverb
+    setBypass('deReverb', p.deReverb.enabled);
+    this.deReverbNotch.gain.setTargetAtTime(-3.5 * p.deReverb.amount, now, tc);
+
+    // 3. Gate
     setBypass('gate', p.gate.enabled);
     this.gateHpf.frequency.setTargetAtTime(p.gate.highPass, now, tc);
     this.gateLpf.frequency.setTargetAtTime(p.gate.lowPass, now, tc);
 
-    // 3. Parametric 4-Band EQ
+    // 4. EQ
     setBypass('eq', p.eq.enabled);
     this.eqLow.frequency.setTargetAtTime(p.eq.lowFreq, now, tc);
     this.eqLow.gain.setTargetAtTime(p.eq.lowGain, now, tc);
@@ -670,7 +814,7 @@ export class AudioEngine {
     this.eqHigh.frequency.setTargetAtTime(p.eq.highFreq, now, tc);
     this.eqHigh.gain.setTargetAtTime(p.eq.highGain, now, tc);
 
-    // 4. De-Esser
+    // 5. De-Esser
     setBypass('deEsser', p.deEsser.enabled);
     this.deEssLowPass.frequency.setTargetAtTime(p.deEsser.frequency, now, tc);
     this.deEssHighPass.frequency.setTargetAtTime(p.deEsser.frequency, now, tc);
@@ -678,7 +822,7 @@ export class AudioEngine {
     this.deEssWetMix.gain.setTargetAtTime(p.deEsser.amount, now, tc);
     this.deEssDryMix.gain.setTargetAtTime(1 - p.deEsser.amount, now, tc);
 
-    // 5. Dynamics Compressor
+    // 6. Compressor
     setBypass('compressor', p.compressor.enabled);
     this.compNode.threshold.setTargetAtTime(p.compressor.threshold, now, tc);
     this.compNode.ratio.setTargetAtTime(p.compressor.ratio, now, tc);
@@ -687,7 +831,7 @@ export class AudioEngine {
     this.compNode.knee.setTargetAtTime(p.compressor.knee, now, tc);
     this.compMakeup.gain.setTargetAtTime(dbToGain(p.compressor.makeup), now, tc);
 
-    // 6. Vocal Exciter & Warmth
+    // 7. Vocal Exciter
     setBypass('exciter', p.exciter.enabled);
     this.excWarmFilter.frequency.setTargetAtTime(p.exciter.warmFreq, now, tc);
     this.excWarmGain.gain.setTargetAtTime(p.exciter.warmth * 0.65, now, tc);
@@ -695,14 +839,14 @@ export class AudioEngine {
     this.excDryMix.gain.setTargetAtTime(1, now, tc);
     this.excWetBus.gain.setTargetAtTime(p.exciter.mix, now, tc);
 
-    // 7. Analog Saturation
+    // 8. Saturation
     setBypass('saturation', p.saturation.enabled);
     this.satShaper.curve = createDistortionCurve(p.saturation.mode, p.saturation.drive);
     this.satTone.frequency.setTargetAtTime(p.saturation.tone, now, tc);
     this.satWetMix.gain.setTargetAtTime(p.saturation.mix, now, tc);
     this.satDryMix.gain.setTargetAtTime(1 - p.saturation.mix, now, tc);
 
-    // 8. Stereo Chorus
+    // 9. Chorus
     setBypass('chorus', p.chorus.enabled);
     this.chorusLfo.frequency.setTargetAtTime(p.chorus.rate, now, tc);
     const depthSec = (p.chorus.depth / 1000) * 0.5;
@@ -713,7 +857,7 @@ export class AudioEngine {
     this.chorusWetMix.gain.setTargetAtTime(p.chorus.mix, now, tc);
     this.chorusDryMix.gain.setTargetAtTime(1 - p.chorus.mix * 0.5, now, tc);
 
-    // 9. Stereo Ping-Pong Delay
+    // 10. Delay
     setBypass('delay', p.delay.enabled);
     this.delayPingPong = p.delay.pingPong;
     const tL = p.delay.time;
@@ -727,7 +871,7 @@ export class AudioEngine {
     this.delayWetMix.gain.setTargetAtTime(p.delay.mix, now, tc);
     this.delayDryMix.gain.setTargetAtTime(1 - p.delay.mix * 0.4, now, tc);
 
-    // 10. Convolution Reverb
+    // 11. Reverb
     setBypass('reverb', p.reverb.enabled);
     this.reverbPreDelay.delayTime.setTargetAtTime(p.reverb.preDelay, now, tc);
     this.reverbDamp.frequency.setTargetAtTime(p.reverb.damping, now, tc);
@@ -756,6 +900,12 @@ export class AudioEngine {
     const decoded = await ctx.decodeAudioData(arrayBuffer);
     this.setAudioBuffer(decoded);
     return decoded;
+  }
+
+  public async decodeRawFile(file: File): Promise<AudioBuffer> {
+    const ctx = this.ensureInitialized();
+    const arr = await file.arrayBuffer();
+    return await ctx.decodeAudioData(arr);
   }
 
   public setAudioBuffer(buffer: AudioBuffer): void {
@@ -883,22 +1033,27 @@ export class AudioEngine {
 
   // --- Live Microphone & Recording ---
 
-  public async startMic(monitor: boolean): Promise<void> {
+  public async startMic(monitor: boolean, inputDeviceId?: string): Promise<void> {
     const ctx = this.ensureInitialized();
     this.stop();
     this.stopMic();
 
+    const baseAudio: MediaTrackConstraints = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    };
+    if (inputDeviceId && inputDeviceId !== 'default') {
+      baseAudio.deviceId = { exact: inputDeviceId };
+    }
+
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-      });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudio });
     } catch {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: inputDeviceId && inputDeviceId !== 'default' ? { deviceId: inputDeviceId } : true,
+      });
     }
 
     this.micStream = stream;
@@ -969,22 +1124,25 @@ export class AudioEngine {
     });
   }
 
-  /**
-   * Captures a short raw microphone sample (default 4s) for AI Voice Doctor calibration
-   * without disrupting existing mic connections.
-   */
   public async recordMicSample(
     durationSec = 4,
-    onProgress?: (pct: number) => void
+    onProgress?: (pct: number) => void,
+    inputDeviceId?: string
   ): Promise<AudioBuffer | null> {
     const ctx = this.ensureInitialized();
     const ownStream = !this.micStream;
     let stream = this.micStream;
     if (!stream) {
+      const audio: MediaTrackConstraints = {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      };
+      if (inputDeviceId && inputDeviceId !== 'default') {
+        audio.deviceId = { exact: inputDeviceId };
+      }
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-        });
+        stream = await navigator.mediaDevices.getUserMedia({ audio });
       } catch {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       }
@@ -1029,7 +1187,7 @@ export class AudioEngine {
     });
   }
 
-  // --- Visualization, Real-time Noise Gate, AI Vocal Rider & LUFS ---
+  // --- Visualization, Real-Time De-Reverb, Gate, AI Vocal Rider, BGM Auto-Ducking & LUFS ---
 
   public getFrequencyData(target: Uint8Array<ArrayBuffer>): void {
     if (!this.isInitialized) {
@@ -1077,14 +1235,50 @@ export class AudioEngine {
         lufsShortTerm: -70,
         compReductionDb: 0,
         deEsserReductionDb: 0,
+        deReverbReductionDb: 0,
         vocalRiderGainDb: 0,
+        bgmDuckDb: 0,
         gateOpen: true,
         clipped: false,
         aiDenoiseStatus: this.aiDenoiseStatus,
       };
     }
 
-    // 1. Update real-time Noise Gate envelope
+    const now = this.ctx.currentTime;
+
+    // 1. AI De-Reverb envelope follower (suppresses decaying room tails)
+    if (this.params.deReverb.enabled) {
+      this.deReverbAnalyser.getFloatTimeDomainData(this.deReverbTimeData);
+      let sum = 0;
+      for (let i = 0; i < this.deReverbTimeData.length; i++) {
+        sum += this.deReverbTimeData[i] * this.deReverbTimeData[i];
+      }
+      const rms = Math.sqrt(sum / this.deReverbTimeData.length);
+      this.deReverbFastEnv = this.deReverbFastEnv * 0.5 + rms * 0.5;
+      this.deReverbSlowEnv = Math.max(rms, this.deReverbSlowEnv * 0.94);
+
+      const rmsDb = gainToDb(this.deReverbFastEnv);
+      const isDecayingTail =
+        this.deReverbFastEnv < this.deReverbSlowEnv * 0.65 && rmsDb < this.params.deReverb.sensitivity;
+
+      if (isDecayingTail) {
+        const redDb = -14 * this.params.deReverb.amount;
+        this.deReverbCurrentRedDb = this.deReverbCurrentRedDb * 0.75 + redDb * 0.25;
+        this.deReverbGain.gain.setTargetAtTime(
+          dbToGain(this.deReverbCurrentRedDb),
+          now,
+          Math.max(0.015, this.params.deReverb.tightness * 0.5)
+        );
+      } else {
+        this.deReverbCurrentRedDb = this.deReverbCurrentRedDb * 0.7;
+        this.deReverbGain.gain.setTargetAtTime(1, now, 0.008);
+      }
+    } else {
+      this.deReverbCurrentRedDb = 0;
+      this.deReverbGain.gain.setTargetAtTime(1, now, 0.015);
+    }
+
+    // 2. Real-time Noise Gate envelope
     if (this.params.gate.enabled) {
       this.gateAnalyser.getFloatTimeDomainData(this.gateTimeData);
       let sum = 0;
@@ -1095,7 +1289,6 @@ export class AudioEngine {
       const rmsDb = gainToDb(Math.sqrt(sum / this.gateTimeData.length));
       const open = rmsDb >= this.params.gate.threshold;
       this.gateOpen = open;
-      const now = this.ctx.currentTime;
       this.gateGain.gain.setTargetAtTime(
         open ? 1 : 0.0005,
         now,
@@ -1103,10 +1296,31 @@ export class AudioEngine {
       );
     } else {
       this.gateOpen = true;
-      this.gateGain.gain.setTargetAtTime(1, this.ctx.currentTime, 0.01);
+      this.gateGain.gain.setTargetAtTime(1, now, 0.01);
     }
 
-    // 2. Compute L/R Peak & RMS
+    // 3. BGM AI Auto-Ducking (monitors isolated Voice bus so BGM never triggers itself!)
+    if (this.bgmIsPlaying && this.bgmParams.duckingEnabled) {
+      this.voiceAnalyser.getFloatTimeDomainData(this.voiceTimeData);
+      let vSum = 0;
+      for (let i = 0; i < this.voiceTimeData.length; i++) {
+        vSum += this.voiceTimeData[i] * this.voiceTimeData[i];
+      }
+      const voiceDb = gainToDb(Math.sqrt(vSum / this.voiceTimeData.length));
+      const speaking = voiceDb >= this.bgmParams.duckThresholdDb;
+      const targetDuckDb = speaking ? this.bgmParams.duckDepthDb : 0;
+      this.bgmCurrentDuckDb = this.bgmCurrentDuckDb * 0.82 + targetDuckDb * 0.18;
+      this.bgmDuckGain.gain.setTargetAtTime(
+        dbToGain(targetDuckDb),
+        now,
+        speaking ? 0.035 : Math.max(0.08, this.bgmParams.duckReleaseSec * 0.5)
+      );
+    } else {
+      this.bgmCurrentDuckDb = 0;
+      this.bgmDuckGain.gain.setTargetAtTime(1, now, 0.05);
+    }
+
+    // 4. Master L/R Peak & RMS
     this.leftAnalyser.getFloatTimeDomainData(this.leftTimeData);
     this.rightAnalyser.getFloatTimeDomainData(this.rightTimeData);
 
@@ -1131,7 +1345,7 @@ export class AudioEngine {
       this.clipped = true;
     }
 
-    // 3. Short-term LUFS sliding window (~2 seconds at 60fps = 120 frames)
+    // 5. Short-term LUFS
     const energy = l.meanSq + r.meanSq;
     this.lufsWindow.push(energy);
     if (this.lufsWindow.length > 90) this.lufsWindow.shift();
@@ -1141,20 +1355,14 @@ export class AudioEngine {
     const lufsShortTerm =
       avgEnergy > 1e-7 ? Math.max(-70, Math.min(0, -0.691 + 10 * Math.log10(avgEnergy))) : -70;
 
-    // 4. AI Vocal Rider (VAD-gated smooth auto-leveling toward -16 LUFS)
+    // 6. AI Vocal Rider
     if (this.aiVocalRiderEnabled) {
       const instDb = (l.rmsDb + r.rmsDb) * 0.5;
-      // Only ride gain when speech is present (> -42 dBFS) so silence/noise is never boosted
       if (instDb > -42) {
-        const targetDb = -16;
-        const errorDb = targetDb - instDb;
+        const errorDb = -16 - instDb;
         const desired = Math.max(-6, Math.min(9, this.vocalRiderCurrentDb + errorDb * 0.04));
         this.vocalRiderCurrentDb = this.vocalRiderCurrentDb * 0.92 + desired * 0.08;
-        this.vocalRiderGain.gain.setTargetAtTime(
-          dbToGain(this.vocalRiderCurrentDb),
-          this.ctx.currentTime,
-          0.08
-        );
+        this.vocalRiderGain.gain.setTargetAtTime(dbToGain(this.vocalRiderCurrentDb), now, 0.08);
       }
     }
 
@@ -1166,49 +1374,56 @@ export class AudioEngine {
       lufsShortTerm,
       compReductionDb: this.params.compressor.enabled ? this.compNode.reduction : 0,
       deEsserReductionDb: this.params.deEsser.enabled ? this.deEssComp.reduction : 0,
+      deReverbReductionDb: this.deReverbCurrentRedDb,
       vocalRiderGainDb: this.aiVocalRiderEnabled ? this.vocalRiderCurrentDb : 0,
+      bgmDuckDb: this.bgmCurrentDuckDb,
       gateOpen: this.gateOpen,
       clipped: this.clipped,
       aiDenoiseStatus: this.aiDenoiseStatus,
     };
   }
 
-  // --- Offline High-Quality WAV Rendering (Full 10-Module Parity) ---
+  // --- Offline Rendering (WAV 48kHz & MP3 320kbps + Batch Support) ---
 
-  public async renderProcessedWav(): Promise<Blob> {
-    if (!this.audioBuffer) {
-      throw new Error('No audio loaded to export');
+  public async renderProcessedAudio(format: ExportFormat = 'wav'): Promise<Blob> {
+    if (!this.audioBuffer) throw new Error('No audio loaded');
+    return this.renderBufferToFormat(this.audioBuffer, format, {
+      includeBgm: this.bgmBuffer !== null && this.bgmIsPlaying,
+    });
+  }
+
+  public async renderBufferToFormat(
+    inputBuffer: AudioBuffer,
+    format: ExportFormat = 'wav',
+    options?: {
+      trimSilence?: boolean;
+      normalizeTargetLufs?: number | null;
+      includeBgm?: boolean;
+    }
+  ): Promise<Blob> {
+    let working = inputBuffer;
+    if (options?.trimSilence) {
+      working = aiTrimDeadAir(working, 0.45, 0.12).buffer;
     }
 
     const rate = semitonesToRate(this.pitchSemitones);
     const tailSeconds =
       this.params.reverb.enabled || this.params.delay.enabled
-        ? Math.min(4.0, Math.max(this.params.reverb.decay * 0.6, this.params.delay.time * 2))
+        ? Math.min(3.5, Math.max(this.params.reverb.decay * 0.55, this.params.delay.time * 1.8))
         : 0.1;
 
-    const sampleRate = this.params.aiDenoise.enabled ? 48000 : this.audioBuffer.sampleRate;
-    const totalDuration = this.audioBuffer.duration / rate + tailSeconds;
+    const sampleRate = this.params.aiDenoise.enabled ? 48000 : working.sampleRate;
+    const totalDuration = working.duration / rate + tailSeconds;
     const offline = new OfflineAudioContext(2, Math.ceil(totalDuration * sampleRate), sampleRate);
 
     const src = offline.createBufferSource();
-    src.buffer = this.audioBuffer;
+    src.buffer = working;
     src.playbackRate.value = rate;
 
     const p = this.params;
 
-    if (this.globalBypass || this.fxIntensity <= 0.01) {
-      const mg = offline.createGain();
-      mg.gain.value = dbToGain(this.masterGainDb);
-      src.connect(mg);
-      mg.connect(offline.destination);
-      src.start(0);
-      const rendered = await offline.startRendering();
-      return encodeWav(rendered);
-    }
-
-    // Prepare RNNoise WASM inside OfflineAudioContext if enabled
     let offlineRnnoiseNode: AudioNode | null = null;
-    if (p.aiDenoise.enabled && offline.audioWorklet) {
+    if (!this.globalBypass && this.fxIntensity > 0.01 && p.aiDenoise.enabled && offline.audioWorklet) {
       try {
         const wasmBinary = await getRnnoiseWasmBinary();
         await offline.audioWorklet.addModule(rnnoiseWorkletUrl);
@@ -1250,6 +1465,20 @@ export class AudioEngine {
           wet.connect(out);
           return { inNode: inp, outNode: out };
         }
+        case 'deReverb': {
+          if (!p.deReverb.enabled) {
+            inp.connect(out);
+            return { inNode: inp, outNode: out };
+          }
+          const notch = offline.createBiquadFilter();
+          notch.type = 'peaking';
+          notch.frequency.value = 520;
+          notch.Q.value = 1.4;
+          notch.gain.value = -3.5 * p.deReverb.amount;
+          inp.connect(notch);
+          notch.connect(out);
+          return { inNode: inp, outNode: out };
+        }
         case 'gate': {
           if (!p.gate.enabled) {
             inp.connect(out);
@@ -1289,7 +1518,6 @@ export class AudioEngine {
           hi.type = 'highshelf';
           hi.frequency.value = p.eq.highFreq;
           hi.gain.value = p.eq.highGain;
-
           inp.connect(low);
           low.connect(lm);
           lm.connect(hm);
@@ -1318,7 +1546,6 @@ export class AudioEngine {
           dry.gain.value = 1 - p.deEsser.amount;
           const wet = offline.createGain();
           wet.gain.value = p.deEsser.amount;
-
           inp.connect(dry);
           dry.connect(out);
           inp.connect(lp);
@@ -1360,7 +1587,6 @@ export class AudioEngine {
           ws.curve = createDistortionCurve('tube', 38);
           const wg = offline.createGain();
           wg.gain.value = p.exciter.warmth * 0.65;
-
           const af = offline.createBiquadFilter();
           af.type = 'highpass';
           af.frequency.value = 7500;
@@ -1368,10 +1594,8 @@ export class AudioEngine {
           as.curve = createDistortionCurve('tape', 28);
           const ag = offline.createGain();
           ag.gain.value = p.exciter.air * 0.45;
-
           const wet = offline.createGain();
           wet.gain.value = p.exciter.mix;
-
           inp.connect(out);
           inp.connect(wf);
           wf.connect(ws);
@@ -1429,7 +1653,6 @@ export class AudioEngine {
           depL.connect(dL.delayTime);
           depR.connect(dR.delayTime);
           lfo.start(0);
-
           const fbL = offline.createGain();
           const fbR = offline.createGain();
           fbL.gain.value = p.chorus.feedback;
@@ -1438,7 +1661,6 @@ export class AudioEngine {
           wet.gain.value = p.chorus.mix;
           const dry = offline.createGain();
           dry.gain.value = 1 - p.chorus.mix * 0.5;
-
           inp.connect(dry);
           dry.connect(out);
           inp.connect(dL);
@@ -1477,7 +1699,6 @@ export class AudioEngine {
           wet.gain.value = p.delay.mix;
           const dry = offline.createGain();
           dry.gain.value = 1 - p.delay.mix * 0.4;
-
           inp.connect(dry);
           dry.connect(out);
           inp.connect(dL);
@@ -1501,12 +1722,7 @@ export class AudioEngine {
           const pre = offline.createDelay(0.25);
           pre.delayTime.value = p.reverb.preDelay;
           const conv = offline.createConvolver();
-          conv.buffer = createImpulseResponse(
-            offline,
-            p.reverb.roomType,
-            p.reverb.decay,
-            p.reverb.damping
-          );
+          conv.buffer = createImpulseResponse(offline, p.reverb.roomType, p.reverb.decay, p.reverb.damping);
           const damp = offline.createBiquadFilter();
           damp.type = 'lowpass';
           damp.frequency.value = p.reverb.damping;
@@ -1526,21 +1742,6 @@ export class AudioEngine {
       }
     };
 
-    const dryMaster = offline.createGain();
-    dryMaster.gain.value = 1 - this.fxIntensity;
-    const wetMaster = offline.createGain();
-    wetMaster.gain.value = this.fxIntensity;
-
-    src.connect(dryMaster);
-
-    let prev: AudioNode = src;
-    for (const id of this.chainOrder) {
-      const m = buildOfflineModule(id);
-      prev.connect(m.inNode);
-      prev = m.outNode;
-    }
-    prev.connect(wetMaster);
-
     const master = offline.createGain();
     master.gain.value = dbToGain(this.masterGainDb);
     const limiter = offline.createDynamicsCompressor();
@@ -1550,14 +1751,49 @@ export class AudioEngine {
     limiter.attack.value = 0.001;
     limiter.release.value = 0.05;
 
-    dryMaster.connect(master);
-    wetMaster.connect(master);
-    master.connect(limiter);
-    limiter.connect(offline.destination);
+    if (this.globalBypass || this.fxIntensity <= 0.01) {
+      src.connect(master);
+    } else {
+      const dryMaster = offline.createGain();
+      dryMaster.gain.value = 1 - this.fxIntensity;
+      const wetMaster = offline.createGain();
+      wetMaster.gain.value = this.fxIntensity;
+      src.connect(dryMaster);
+      let prev: AudioNode = src;
+      for (const id of this.chainOrder) {
+        const m = buildOfflineModule(id);
+        prev.connect(m.inNode);
+        prev = m.outNode;
+      }
+      prev.connect(wetMaster);
+      dryMaster.connect(master);
+      wetMaster.connect(master);
+    }
 
+    master.connect(limiter);
+
+    // Optional BGM Mix with gentle ducking in offline render
+    if (options?.includeBgm && this.bgmBuffer) {
+      const bgmSrc = offline.createBufferSource();
+      bgmSrc.buffer = this.bgmBuffer;
+      bgmSrc.loop = true;
+      const bgmG = offline.createGain();
+      const duckFactor = this.bgmParams.duckingEnabled ? dbToGain(this.bgmParams.duckDepthDb * 0.7) : 1;
+      bgmG.gain.value = this.bgmParams.volume * duckFactor;
+      bgmSrc.connect(bgmG);
+      bgmG.connect(limiter);
+      bgmSrc.start(0);
+    }
+
+    limiter.connect(offline.destination);
     src.start(0);
-    const rendered = await offline.startRendering();
-    return encodeWav(rendered);
+
+    let rendered = await offline.startRendering();
+    if (options?.normalizeTargetLufs) {
+      rendered = normalizeBufferLufs(rendered, options.normalizeTargetLufs, -1.0);
+    }
+
+    return format === 'mp3' ? encodeMp3(rendered, 320) : encodeWav(rendered);
   }
 }
 

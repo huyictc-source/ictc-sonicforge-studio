@@ -10,7 +10,9 @@ interface StereoMeterProps {
   onMeterUpdate?: (telemetry: {
     compReductionDb: number;
     deEsserReductionDb: number;
+    deReverbReductionDb: number;
     vocalRiderGainDb: number;
+    bgmDuckDb: number;
     gateOpen: boolean;
     aiDenoiseStatus: AiDenoiseStatus;
   }) => void;
@@ -127,7 +129,9 @@ export const StereoMeter: React.FC<StereoMeterProps> = ({
         onMeterUpdateRef.current?.({
           compReductionDb: data.compReductionDb,
           deEsserReductionDb: data.deEsserReductionDb,
+          deReverbReductionDb: data.deReverbReductionDb,
           vocalRiderGainDb: data.vocalRiderGainDb,
+          bgmDuckDb: data.bgmDuckDb,
           gateOpen: data.gateOpen,
           aiDenoiseStatus: data.aiDenoiseStatus,
         });

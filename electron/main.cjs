@@ -1,8 +1,8 @@
-const { app, BrowserWindow, protocol, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, session, shell } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const fs = require('node:fs');
 const path = require('node:path');
 
-// Register secure custom protocol so AudioWorklet, RNNoise WASM, and getUserMedia work cleanly
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'app',
@@ -29,6 +29,89 @@ const MIME_TYPES = {
   '.wav': 'audio/wav',
 };
 
+let mainWindow = null;
+
+function sendUpdaterStatus(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('updater:status', payload);
+  }
+}
+
+function setupAutoUpdater() {
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('checking-for-update', () => {
+    sendUpdaterStatus({ state: 'checking', message: 'Đang kiểm tra bản cập nhật từ GitHub...' });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    sendUpdaterStatus({
+      state: 'available',
+      version: info.version,
+      message: `Đã có phiên bản mới v${info.version}! Nhấn Tải về để cập nhật 1 chạm.`,
+    });
+  });
+
+  autoUpdater.on('update-not-available', (info) => {
+    sendUpdaterStatus({
+      state: 'not-available',
+      version: info.version,
+      message: `Bạn đang dùng phiên bản mới nhất v${app.getVersion()}.`,
+    });
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    sendUpdaterStatus({
+      state: 'downloading',
+      percent: Math.round(progress.percent),
+      message: `Đang tải bản cập nhật... ${Math.round(progress.percent)}%`,
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    sendUpdaterStatus({
+      state: 'downloaded',
+      version: info.version,
+      percent: 100,
+      message: `Đã tải xong v${info.version}! Nhấn Khởi động lại để cài đặt ngay.`,
+    });
+  });
+
+  autoUpdater.on('error', (err) => {
+    sendUpdaterStatus({
+      state: 'error',
+      message: `Không thể kiểm tra cập nhật tự động (${err?.message || 'lỗi mạng'}).`,
+    });
+  });
+
+  ipcMain.handle('updater:check', async () => {
+    try {
+      await autoUpdater.checkForUpdates();
+    } catch (err) {
+      sendUpdaterStatus({
+        state: 'error',
+        message: err?.message || 'Lỗi kiểm tra cập nhật',
+      });
+    }
+  });
+
+  ipcMain.handle('updater:download', async () => {
+    try {
+      await autoUpdater.downloadUpdate();
+    } catch (err) {
+      sendUpdaterStatus({
+        state: 'error',
+        message: err?.message || 'Lỗi tải bản cập nhật',
+      });
+    }
+  });
+
+  ipcMain.handle('updater:install', async () => {
+    autoUpdater.quitAndInstall(false, true);
+  });
+}
+
 function registerAppProtocol() {
   const distDir = path.join(__dirname, '..', 'dist');
   protocol.handle('app', (request) => {
@@ -37,7 +120,6 @@ function registerAppProtocol() {
     if (relPath === '/' || relPath === '') relPath = '/index.html';
 
     const filePath = path.normalize(path.join(distDir, relPath));
-    // Prevent path traversal outside dist/
     if (!filePath.startsWith(distDir) || !fs.existsSync(filePath)) {
       const indexHtml = fs.readFileSync(path.join(distDir, 'index.html'));
       return new Response(indexHtml, {
@@ -58,7 +140,7 @@ function registerAppProtocol() {
 
 function createWindow() {
   const iconPath = path.join(__dirname, '..', 'build', 'icon.png');
-  const win = new BrowserWindow({
+  mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
     minWidth: 1024,
@@ -76,12 +158,11 @@ function createWindow() {
     },
   });
 
-  win.once('ready-to-show', () => {
-    win.show();
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
   });
 
-  // Open external links (GitHub, Releases) in the user's default browser
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {
       void shell.openExternal(url);
       return { action: 'deny' };
@@ -90,18 +171,18 @@ function createWindow() {
   });
 
   if (process.env.VITE_DEV_SERVER_URL) {
-    void win.loadURL(process.env.VITE_DEV_SERVER_URL);
+    void mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
-    void win.loadURL('app://sonicforge/index.html');
+    void mainWindow.loadURL('app://sonicforge/index.html');
   }
 }
 
 app.whenReady().then(() => {
   registerAppProtocol();
+  setupAutoUpdater();
 
-  // Grant Microphone permission cleanly for our local studio app
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    if (permission === 'media' || permission === 'audioCapture') {
+    if (permission === 'media' || permission === 'audioCapture' || permission === 'speaker-selection') {
       callback(true);
     } else {
       callback(false);

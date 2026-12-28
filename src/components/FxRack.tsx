@@ -19,6 +19,7 @@ interface FxRackProps {
   rackFilter: RackFilter;
   compReductionDb: number;
   deEsserReductionDb: number;
+  deReverbReductionDb: number;
   gateOpen: boolean;
   aiDenoiseStatus: AiDenoiseStatus;
   onUpdateModule: <K extends FxModuleId>(id: K, patch: Partial<FxChainParams[K]>) => void;
@@ -36,6 +37,7 @@ export const FxRack: React.FC<FxRackProps> = ({
   rackFilter,
   compReductionDb,
   deEsserReductionDb,
+  deReverbReductionDb,
   gateOpen,
   aiDenoiseStatus,
   onUpdateModule,
@@ -111,6 +113,11 @@ export const FxRack: React.FC<FxRackProps> = ({
                 {gateOpen ? 'OPEN' : 'GATED'}
               </span>
             )}
+            {id === 'deReverb' && enabled && (
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: '#06b6d4' }}>
+                TAIL {deReverbReductionDb.toFixed(1)} dB
+              </span>
+            )}
             {id === 'deEsser' && enabled && (
               <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: '#f43f5e' }}>
                 SIB {deEsserReductionDb.toFixed(1)} dB
@@ -167,6 +174,44 @@ export const FxRack: React.FC<FxRackProps> = ({
                 />
               </div>
             </>
+          )}
+
+          {id === 'deReverb' && (
+            <div className="knob-row">
+              <RotaryKnob
+                label="Khử vang"
+                value={params.deReverb.amount}
+                min={0}
+                max={1}
+                defaultValue={DEFAULT_FX_PARAMS.deReverb.amount}
+                step={0.01}
+                accent={meta.accent}
+                formatValue={fmtPct}
+                onChange={(amount) => onUpdateModule('deReverb', { amount })}
+              />
+              <RotaryKnob
+                label="Độ nhạy"
+                value={params.deReverb.sensitivity}
+                min={-55}
+                max={-15}
+                defaultValue={DEFAULT_FX_PARAMS.deReverb.sensitivity}
+                step={0.5}
+                accent={meta.accent}
+                formatValue={(v) => `${v.toFixed(0)} dB`}
+                onChange={(sensitivity) => onUpdateModule('deReverb', { sensitivity })}
+              />
+              <RotaryKnob
+                label="Tốc độ cắt"
+                value={params.deReverb.tightness}
+                min={0.03}
+                max={0.3}
+                defaultValue={DEFAULT_FX_PARAMS.deReverb.tightness}
+                step={0.01}
+                accent={meta.accent}
+                formatValue={fmtMs}
+                onChange={(tightness) => onUpdateModule('deReverb', { tightness })}
+              />
+            </div>
           )}
 
           {id === 'gate' && (

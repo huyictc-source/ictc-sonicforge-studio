@@ -1,5 +1,6 @@
 export type FxModuleId =
   | 'aiDenoise'
+  | 'deReverb'
   | 'gate'
   | 'eq'
   | 'deEsser'
@@ -17,10 +18,18 @@ export type VisualizerMode = 'spectrum' | 'oscilloscope';
 export type BroadcastStyle = 'announcer' | 'mc' | 'podcast' | 'audiobook';
 export type RackFilter = 'broadcast' | 'all' | 'creative';
 export type AiDenoiseStatus = 'idle' | 'loading' | 'ready' | 'fallback';
+export type ExportFormat = 'wav' | 'mp3';
 
 export interface AiDenoiseParams {
   enabled: boolean;
-  strength: number; // 0 to 1 (wet/dry blend of RNNoise neural denoiser)
+  strength: number; // 0 to 1
+}
+
+export interface DeReverbParams {
+  enabled: boolean;
+  amount: number; // 0 to 1 (reverb tail suppression intensity)
+  sensitivity: number; // -55 to -15 dB (tail detection threshold)
+  tightness: number; // 0.03 to 0.3 s (decay clamp speed)
 }
 
 export interface GateParams {
@@ -33,79 +42,80 @@ export interface GateParams {
 
 export interface EqParams {
   enabled: boolean;
-  lowGain: number; // -18 to +18 dB
-  lowFreq: number; // 40 to 300 Hz
-  lowMidGain: number; // -18 to +18 dB
-  lowMidFreq: number; // 200 to 1500 Hz
-  lowMidQ: number; // 0.5 to 6
-  highMidGain: number; // -18 to +18 dB
-  highMidFreq: number; // 1200 to 6000 Hz
-  highMidQ: number; // 0.5 to 6
-  highGain: number; // -18 to +18 dB
-  highFreq: number; // 4000 to 16000 Hz
+  lowGain: number;
+  lowFreq: number;
+  lowMidGain: number;
+  lowMidFreq: number;
+  lowMidQ: number;
+  highMidGain: number;
+  highMidFreq: number;
+  highMidQ: number;
+  highGain: number;
+  highFreq: number;
 }
 
 export interface DeEsserParams {
   enabled: boolean;
-  frequency: number; // 4500 to 9500 Hz
-  threshold: number; // -45 to -10 dB
-  amount: number; // 0 to 1
+  frequency: number;
+  threshold: number;
+  amount: number;
 }
 
 export interface CompressorParams {
   enabled: boolean;
-  threshold: number; // -60 to 0 dB
-  ratio: number; // 1 to 20
-  attack: number; // 0.001 to 0.2 s
-  release: number; // 0.02 to 1.0 s
-  knee: number; // 0 to 40 dB
-  makeup: number; // 0 to 24 dB
+  threshold: number;
+  ratio: number;
+  attack: number;
+  release: number;
+  knee: number;
+  makeup: number;
 }
 
 export interface ExciterParams {
   enabled: boolean;
-  warmth: number; // 0 to 1 (chest warmth 100-220 Hz)
-  warmFreq: number; // 90 to 240 Hz
-  air: number; // 0 to 1 (broadcast air > 7.5 kHz)
-  mix: number; // 0 to 1
+  warmth: number;
+  warmFreq: number;
+  air: number;
+  mix: number;
 }
 
 export interface SaturationParams {
   enabled: boolean;
   mode: SaturationMode;
-  drive: number; // 0 to 100
-  tone: number; // 1000 to 18000 Hz
-  mix: number; // 0 to 1
+  drive: number;
+  tone: number;
+  mix: number;
 }
 
 export interface ChorusParams {
   enabled: boolean;
-  rate: number; // 0.1 to 8 Hz
-  depth: number; // 0 to 20 ms
-  feedback: number; // 0 to 0.75
-  mix: number; // 0 to 1
+  rate: number;
+  depth: number;
+  feedback: number;
+  mix: number;
 }
 
 export interface DelayParams {
   enabled: boolean;
-  time: number; // 0.02 to 1.2 s
-  feedback: number; // 0 to 0.85
-  highCut: number; // 800 to 16000 Hz
+  time: number;
+  feedback: number;
+  highCut: number;
   pingPong: boolean;
-  mix: number; // 0 to 1
+  mix: number;
 }
 
 export interface ReverbParams {
   enabled: boolean;
   roomType: ReverbRoomType;
-  decay: number; // 0.3 to 6.0 s
-  preDelay: number; // 0 to 0.12 s
-  damping: number; // 1000 to 16000 Hz
-  mix: number; // 0 to 1
+  decay: number;
+  preDelay: number;
+  damping: number;
+  mix: number;
 }
 
 export interface FxChainParams {
   aiDenoise: AiDenoiseParams;
+  deReverb: DeReverbParams;
   gate: GateParams;
   eq: EqParams;
   deEsser: DeEsserParams;
@@ -117,6 +127,21 @@ export interface FxChainParams {
   reverb: ReverbParams;
 }
 
+export interface BgmParams {
+  volume: number; // 0 to 1
+  duckingEnabled: boolean;
+  duckDepthDb: number; // -24 to -3 dB
+  duckThresholdDb: number; // -42 to -12 dB
+  duckReleaseSec: number; // 0.15 to 1.5 s
+}
+
+export interface AudioDeviceOption {
+  deviceId: string;
+  label: string;
+  kind: 'audioinput' | 'audiooutput';
+  isVirtualCable: boolean;
+}
+
 export interface StudioPreset {
   id: string;
   name: string;
@@ -124,8 +149,8 @@ export interface StudioPreset {
   description: string;
   params: FxChainParams;
   chainOrder: FxModuleId[];
-  masterGain: number; // -24 to +12 dB
-  pitchSemitones: number; // -12 to +12
+  masterGain: number;
+  pitchSemitones: number;
 }
 
 export interface MeterData {
@@ -136,7 +161,9 @@ export interface MeterData {
   lufsShortTerm: number;
   compReductionDb: number;
   deEsserReductionDb: number;
+  deReverbReductionDb: number;
   vocalRiderGainDb: number;
+  bgmDuckDb: number;
   gateOpen: boolean;
   clipped: boolean;
   aiDenoiseStatus: AiDenoiseStatus;
@@ -158,7 +185,7 @@ export interface VoiceFingerprint {
     sibilance: number;
     air: number;
   };
-  broadcastScore: number; // 0 to 100
+  broadcastScore: number;
   diagnostics: string[];
   coachingTips: string[];
 }
@@ -171,29 +198,44 @@ export interface AiDirectorMessage {
   timestamp: string;
 }
 
+export interface DesktopUpdaterStatus {
+  state: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
+  version?: string;
+  percent?: number;
+  message?: string;
+}
+
+export interface IctcDesktopBridge {
+  isDesktop: boolean;
+  platform: string;
+  checkForUpdates: () => Promise<void>;
+  downloadUpdate: () => Promise<void>;
+  installUpdate: () => Promise<void>;
+  onUpdaterStatus: (cb: (status: DesktopUpdaterStatus) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    ictcDesktop?: IctcDesktopBridge;
+  }
+}
+
+export const DEFAULT_BGM_PARAMS: BgmParams = {
+  volume: 0.38,
+  duckingEnabled: true,
+  duckDepthDb: -13,
+  duckThresholdDb: -32,
+  duckReleaseSec: 0.45,
+};
+
 export const DEFAULT_CHAIN_ORDER: FxModuleId[] = [
   'aiDenoise',
+  'deReverb',
   'gate',
   'eq',
   'deEsser',
   'compressor',
   'exciter',
-  'saturation',
-  'chorus',
-  'delay',
-  'reverb',
-];
-
-export const BROADCAST_MODULES: FxModuleId[] = [
-  'aiDenoise',
-  'gate',
-  'eq',
-  'deEsser',
-  'compressor',
-  'exciter',
-];
-
-export const CREATIVE_MODULES: FxModuleId[] = [
   'saturation',
   'chorus',
   'delay',
@@ -205,6 +247,7 @@ export const FX_MODULE_META: Record<
   { label: string; shortLabel: string; accent: string; group: 'broadcast' | 'creative' }
 > = {
   aiDenoise: { label: 'AI Neural Denoise', shortLabel: 'AI CLEAN', accent: '#10B981', group: 'broadcast' },
+  deReverb: { label: 'AI De-Reverb (Khử vang)', shortLabel: 'DE-VERB', accent: '#06B6D4', group: 'broadcast' },
   gate: { label: 'Noise Gate & Filter', shortLabel: 'GATE', accent: '#38BDF8', group: 'broadcast' },
   eq: { label: 'Parametric 4-Band EQ', shortLabel: 'EQ-4', accent: '#38BDF8', group: 'broadcast' },
   deEsser: { label: 'Broadcast De-Esser', shortLabel: 'DE-ESS', accent: '#F43F5E', group: 'broadcast' },

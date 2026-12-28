@@ -1,3 +1,4 @@
+import { Mp3Encoder } from '@breezystack/lamejs';
 import type { ReverbRoomType, SaturationMode } from './types';
 
 export function dbToGain(db: number): number {
@@ -323,4 +324,114 @@ export function encodeWav(buffer: AudioBuffer): Blob {
   }
 
   return new Blob([arrayBuffer], { type: 'audio/wav' });
+}
+
+/**
+ * Encodes an AudioBuffer into a high-quality 320 kbps Stereo MP3 Blob using lamejs.
+ */
+export function encodeMp3(buffer: AudioBuffer, kbps = 320): Blob {
+  const numChannels = Math.min(2, buffer.numberOfChannels);
+  const sampleRate = buffer.sampleRate;
+  const encoder = new Mp3Encoder(numChannels, sampleRate, kbps);
+  const blockSize = 1152;
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+
+  const left = buffer.getChannelData(0);
+  const right = numChannels > 1 ? buffer.getChannelData(1) : left;
+
+  const toInt16 = (src: Float32Array, start: number, len: number) => {
+    const out = new Int16Array(len);
+    for (let i = 0; i < len; i++) {
+      const s = Math.max(-1, Math.min(1, src[start + i]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return out;
+  };
+
+  for (let i = 0; i < buffer.length; i += blockSize) {
+    const len = Math.min(blockSize, buffer.length - i);
+    const lChunk = toInt16(left, i, len);
+    const mp3buf =
+      numChannels === 2
+        ? encoder.encodeBuffer(lChunk, toInt16(right, i, len))
+        : encoder.encodeBuffer(lChunk);
+    if (mp3buf.length > 0) {
+      chunks.push(new Uint8Array(mp3buf));
+    }
+  }
+
+  const end = encoder.flush();
+  if (end.length > 0) {
+    chunks.push(new Uint8Array(end));
+  }
+
+  return new Blob(chunks, { type: 'audio/mpeg' });
+}
+
+/**
+ * Generates a subtle 12-second Studio Broadcast / Podcast BGM bed
+ * so MC/Announcer users can test AI Auto-Ducking immediately.
+ */
+export async function generateBroadcastBgm(): Promise<AudioBuffer> {
+  const sampleRate = 48000;
+  const duration = 12.0;
+  const offline = new OfflineAudioContext(2, sampleRate * duration, sampleRate);
+
+  const master = offline.createGain();
+  master.gain.value = 0.42;
+  const lpf = offline.createBiquadFilter();
+  lpf.type = 'lowpass';
+  lpf.frequency.value = 1800; // Warm, voice-friendly BGM bed
+  master.connect(lpf);
+  lpf.connect(offline.destination);
+
+  // Soft ambient corporate/news chord progression (Cmaj9 -> Am9 -> Fmaj7 -> G6)
+  const chords = [
+    [130.81, 196.0, 246.94, 293.66, 329.63],
+    [110.0, 164.81, 220.0, 246.94, 329.63],
+    [87.31, 174.61, 220.0, 261.63, 329.63],
+    [98.0, 196.0, 246.94, 293.66, 329.63],
+  ];
+
+  chords.forEach((notes, idx) => {
+    const start = idx * 3.0;
+    const end = start + 3.05;
+    notes.forEach((freq, nIdx) => {
+      const osc = offline.createOscillator();
+      osc.type = nIdx === 0 ? 'sine' : 'triangle';
+      osc.frequency.value = freq;
+      const env = offline.createGain();
+      env.gain.setValueAtTime(0.0001, start);
+      env.gain.linearRampToValueAtTime(nIdx === 0 ? 0.22 : 0.08, start + 0.45);
+      env.gain.setValueAtTime(nIdx === 0 ? 0.18 : 0.065, end - 0.5);
+      env.gain.linearRampToValueAtTime(0.0001, end);
+
+      const pan = offline.createStereoPanner();
+      pan.pan.value = nIdx === 0 ? 0 : (nIdx % 2 === 0 ? -0.35 : 0.35);
+
+      osc.connect(env);
+      env.connect(pan);
+      pan.connect(master);
+      osc.start(start);
+      osc.stop(end + 0.05);
+    });
+  });
+
+  // Gentle muted pulse every 0.5s
+  for (let i = 0; i < 24; i++) {
+    const t = i * 0.5;
+    const osc = offline.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(92, t);
+    osc.frequency.exponentialRampToValueAtTime(48, t + 0.08);
+    const env = offline.createGain();
+    env.gain.setValueAtTime(i % 2 === 0 ? 0.14 : 0.06, t);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+    osc.connect(env);
+    env.connect(master);
+    osc.start(t);
+    osc.stop(t + 0.18);
+  }
+
+  return await offline.startRendering();
 }

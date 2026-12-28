@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
 import {
   CheckCircle2,
+  CloudUpload,
   Crown,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
   GitBranch,
   KeyRound,
   RefreshCw,
+  Server,
   ShieldCheck,
   Sparkles,
   X,
@@ -18,10 +21,11 @@ import {
   checkGithubUpdates,
   generateDemoTrialKey,
   getGithubRepoUrl,
-  validateIctcLicenseKey,
+  verifyLicenseOnline,
   type IctcSettings,
   type ReleaseUpdateInfo,
 } from '../audio/ictcSystem';
+import type { DesktopUpdaterStatus } from '../audio/types';
 import { IctcLogo } from './IctcLogo';
 
 interface SettingsModalProps {
@@ -29,9 +33,11 @@ interface SettingsModalProps {
   initialTab?: 'ecosystem' | 'license' | 'updates';
   settings: IctcSettings;
   updateInfo: ReleaseUpdateInfo | null;
+  desktopUpdater: DesktopUpdaterStatus;
   onClose: () => void;
   onUpdateSettings: (next: IctcSettings) => void;
   onUpdateInfoChange: (info: ReleaseUpdateInfo) => void;
+  onSyncPresetsCloud: () => Promise<void>;
   onShowToast: (msg: string) => void;
 }
 
@@ -40,32 +46,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab = 'ecosystem',
   settings,
   updateInfo,
+  desktopUpdater,
   onClose,
   onUpdateSettings,
   onUpdateInfoChange,
+  onSyncPresetsCloud,
   onShowToast,
 }) => {
   const [tab, setTab] = useState<'ecosystem' | 'license' | 'updates'>(initialTab);
   const [keyInput, setKeyInput] = useState(settings.licenseKey);
   const [geminiInput, setGeminiInput] = useState(settings.geminiApiKey);
   const [repoInput, setRepoInput] = useState(settings.githubRepo);
+  const [serverInput, setServerInput] = useState(settings.licenseServerUrl);
   const [showGemini, setShowGemini] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [verifyingKey, setVerifyingKey] = useState(false);
+  const [syncingCloud, setSyncingCloud] = useState(false);
   const [keyMsg, setKeyMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   if (!open) return null;
 
   const isPro = settings.licensePlan === 'pro' || settings.licensePlan === 'trial';
+  const isDesktop = Boolean(window.ictcDesktop?.isDesktop);
 
-  const handleActivateKey = (keyToTest: string) => {
-    const res = validateIctcLicenseKey(keyToTest);
-    setKeyMsg({ ok: res.valid, text: res.message });
+  const handleActivateKey = async (keyToTest: string) => {
+    setVerifyingKey(true);
+    const res = await verifyLicenseOnline(keyToTest, settings.deviceId, serverInput);
+    setVerifyingKey(false);
+    setKeyMsg({ ok: res.valid, text: `${res.message} (${res.mode === 'online' ? 'Online' : 'Offline'})` });
     if (res.valid) {
       const next: IctcSettings = {
         ...settings,
         licenseKey: keyToTest.trim().toUpperCase(),
         licensePlan: res.plan,
         licenseHolder: res.holder,
+        licenseExpiresAt: res.expiresAt,
+        licenseServerUrl: serverInput.trim(),
         activatedAt: new Date().toLocaleDateString('vi-VN'),
       };
       onUpdateSettings(next);
@@ -82,6 +98,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       licensePlan: 'free',
       licenseHolder: 'Thành viên ICTC',
       activatedAt: undefined,
+      licenseExpiresAt: undefined,
     });
     onShowToast('Đã hủy kích hoạt mã bản quyền trên thiết bị này.');
   };
@@ -97,8 +114,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onShowToast('Đã lưu địa chỉ kho GitHub.');
   };
 
+  const handleSaveServer = () => {
+    onUpdateSettings({ ...settings, licenseServerUrl: serverInput.trim() });
+    onShowToast('Đã lưu URL Máy chủ ICTC License & Cloud Sync.');
+  };
+
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
+    if (isDesktop && window.ictcDesktop) {
+      await window.ictcDesktop.checkForUpdates();
+    }
     const info = await checkGithubUpdates(repoInput.trim() || settings.githubRepo);
     onUpdateInfoChange(info);
     setCheckingUpdate(false);
@@ -108,7 +133,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="settings-modal" onClick={(e) => e.stopPropagation()}>
-        {/* Header */}
         <div className="settings-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <IctcLogo size={32} />
@@ -117,7 +141,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Cài đặt — ICTC SonicForge Studio
               </div>
               <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
-                Hệ sinh thái ICTC • Phiên bản v{APP_VERSION}
+                Hệ sinh thái ICTC • Phiên bản v{APP_VERSION} {isDesktop ? '(Windows Desktop)' : '(Web App)'}
               </div>
             </div>
           </div>
@@ -131,7 +155,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        {/* Tabs */}
         <div className="settings-tabs">
           <button
             type="button"
@@ -145,18 +168,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             className={`settings-tab ${tab === 'license' ? 'active' : ''}`}
             onClick={() => setTab('license')}
           >
-            <Crown size={13} color={isPro ? '#f2a93b' : undefined} /> Bản quyền & Key Pro
+            <Crown size={13} color={isPro ? '#f2a93b' : undefined} /> Bản quyền & Cloud Key
           </button>
           <button
             type="button"
             className={`settings-tab ${tab === 'updates' ? 'active' : ''}`}
             onClick={() => setTab('updates')}
           >
-            <RefreshCw size={13} /> Cập nhật GitHub
+            <RefreshCw size={13} /> Cập nhật {isDesktop ? '1 chạm' : 'GitHub'}
           </button>
         </div>
 
-        {/* Body */}
         <div className="settings-body">
           {tab === 'ecosystem' && (
             <div className="settings-section">
@@ -164,10 +186,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <IctcLogo size={46} />
                 <div>
                   <div style={{ fontWeight: 700, fontSize: 14, color: '#e8ecf2' }}>
-                    ICTC SonicForge Pro Audio Studio
+                    ICTC SonicForge Pro Audio Studio v{APP_VERSION}
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 2 }}>
-                    Phần mềm xử lý giọng nói MC, Phát thanh viên & Sản xuất âm thanh thuộc <b>Hệ sinh thái công nghệ ICTC</b>. Vận hành 100% Web Audio 48 kHz + RNNoise AI WASM bảo mật cục bộ.
+                    Phần mềm xử lý giọng nói MC, Phát thanh viên & Sản xuất âm thanh thuộc <b>Hệ sinh thái công nghệ ICTC</b>. Vận hành Web Audio 48 kHz + RNNoise AI WASM + Micro ảo OBS/Zoom.
                   </div>
                 </div>
               </div>
@@ -200,15 +222,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="settings-info-grid">
                 <div className="info-box">
                   <div className="info-box-k">DSP Engine</div>
-                  <div className="info-box-v">Web Audio 48 kHz • 32-bit Float</div>
+                  <div className="info-box-v">Web Audio 48 kHz • 11 Module</div>
                 </div>
                 <div className="info-box">
-                  <div className="info-box-k">AI Noise Model</div>
-                  <div className="info-box-v">RNNoise GRU WASM (AudioWorklet)</div>
+                  <div className="info-box-k">AI Engine</div>
+                  <div className="info-box-v">RNNoise WASM + De-Reverb + YIN</div>
                 </div>
                 <div className="info-box">
-                  <div className="info-box-k">Chuẩn độ lớn</div>
-                  <div className="info-box-v">ITU-R BS.1770-4 (-16 LUFS)</div>
+                  <div className="info-box-k">Mã thiết bị (Device ID)</div>
+                  <div className="info-box-v">{settings.deviceId}</div>
                 </div>
                 <div className="info-box">
                   <div className="info-box-k">Gói hiện tại</div>
@@ -238,8 +260,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', marginTop: 2 }}>
                     {isPro
-                      ? `Mã bản quyền: ${settings.licenseKey} ${settings.activatedAt ? `• Kích hoạt: ${settings.activatedAt}` : ''}`
-                      : 'Nhập mã bản quyền ICTC Pro hoặc bấm Dùng thử Pro để mở khóa đầy đủ đặc quyền Studio.'}
+                      ? `Key: ${settings.licenseKey} • Hạn: ${settings.licenseExpiresAt || 'Vĩnh viễn'} • Thiết bị: ${settings.deviceId}`
+                      : `Mã thiết bị: ${settings.deviceId} — Nhập mã ICTC Pro hoặc dùng thử 30 ngày.`}
                   </div>
                 </div>
                 {isPro && (
@@ -265,9 +287,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     className="hw-btn primary"
-                    onClick={() => handleActivateKey(keyInput)}
+                    disabled={verifyingKey}
+                    onClick={() => void handleActivateKey(keyInput)}
                   >
-                    Kích hoạt
+                    {verifyingKey ? 'Đang kiểm...' : 'Kích hoạt'}
                   </button>
                 </div>
                 {!isPro && (
@@ -282,7 +305,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onClick={() => {
                         const demoKey = generateDemoTrialKey();
                         setKeyInput(demoKey);
-                        handleActivateKey(demoKey);
+                        void handleActivateKey(demoKey);
                       }}
                     >
                       <Sparkles size={11} /> Dùng thử ICTC Pro
@@ -290,34 +313,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
                 {keyMsg && (
-                  <div
-                    style={{
-                      marginTop: 6,
-                      fontSize: 11.5,
-                      color: keyMsg.ok ? '#34d399' : '#f87171',
-                    }}
-                  >
+                  <div style={{ marginTop: 6, fontSize: 11.5, color: keyMsg.ok ? '#34d399' : '#f87171' }}>
                     {keyMsg.text}
                   </div>
                 )}
               </div>
 
-              <div className="pro-benefits-box">
-                <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6, color: '#f2a93b' }}>
-                  Đặc quyền ICTC Pro Studio:
+              {/* Online License Server & Cloud Preset Sync */}
+              <div className="settings-field" style={{ borderTop: '1px solid var(--border-hairline)', paddingTop: 12 }}>
+                <label className="settings-label">
+                  <Server size={12} color="#10b981" /> Máy chủ Bản quyền Online & Đồng bộ Preset ICTC (Tùy chọn)
+                </label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    type="text"
+                    className="studio-input"
+                    placeholder="https://license.ictc.io.vn (để trống để chạy chế độ cục bộ)"
+                    value={serverInput}
+                    onChange={(e) => setServerInput(e.target.value)}
+                  />
+                  <button type="button" className="hw-btn" onClick={handleSaveServer}>
+                    Lưu URL
+                  </button>
+                  <button
+                    type="button"
+                    className="hw-btn active-emerald"
+                    disabled={syncingCloud}
+                    onClick={async () => {
+                      setSyncingCloud(true);
+                      await onSyncPresetsCloud();
+                      setSyncingCloud(false);
+                    }}
+                  >
+                    <CloudUpload size={13} /> {syncingCloud ? 'Đang đồng bộ...' : 'Đồng bộ Preset'}
+                  </button>
                 </div>
-                <div className="pro-benefit-item">
-                  <CheckCircle2 size={13} color="#10b981" /> AI Neural Denoise (RNNoise WASM) + AI Auto-Level -16 LUFS
-                </div>
-                <div className="pro-benefit-item">
-                  <CheckCircle2 size={13} color="#10b981" /> AI Voice Doctor phân tích 6 dải tần & tự cân chỉnh theo chất giọng
-                </div>
-                <div className="pro-benefit-item">
-                  <CheckCircle2 size={13} color="#10b981" /> AI Cắt khoảng lặng thông minh + Xuất WAV Stereo không giới hạn
-                </div>
-                <div className="pro-benefit-item">
-                  <CheckCircle2 size={13} color="#10b981" /> Kết nối Gemini 2.5 Flash cho Trợ lý AI Đạo diễn Âm thanh
-                </div>
+                {settings.lastCloudSyncAt && (
+                  <span style={{ fontSize: 11, color: '#34d399' }}>
+                    <CheckCircle2 size={11} style={{ verticalAlign: 'middle' }} /> Đồng bộ gần nhất: {settings.lastCloudSyncAt}
+                  </span>
+                )}
               </div>
 
               <div className="settings-field" style={{ borderTop: '1px solid var(--border-hairline)', paddingTop: 12 }}>
@@ -344,9 +379,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Lưu Key
                   </button>
                 </div>
-                <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                  Key chỉ lưu cục bộ trong trình duyệt (localStorage), không gửi đi bất kỳ máy chủ trung gian nào.
-                </span>
               </div>
             </div>
           )}
@@ -359,15 +391,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Phiên bản hiện tại: <span style={{ color: '#38bdf8' }}>v{APP_VERSION}</span>
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 2 }}>
-                    {updateInfo
-                      ? updateInfo.message
-                      : 'Nhấn Kiểm tra để đối chiếu bản phát hành mới nhất trên GitHub Releases.'}
+                    {isDesktop && desktopUpdater.message
+                      ? desktopUpdater.message
+                      : updateInfo
+                        ? updateInfo.message
+                        : 'Nhấn Kiểm tra để đối chiếu bản phát hành mới nhất trên GitHub Releases.'}
                   </div>
                 </div>
                 <button
                   type="button"
                   className="hw-btn primary"
-                  disabled={checkingUpdate}
+                  disabled={checkingUpdate || desktopUpdater.state === 'downloading'}
                   onClick={handleCheckUpdate}
                 >
                   <RefreshCw size={13} className={checkingUpdate ? 'spin' : ''} />
@@ -375,7 +409,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
 
-              {updateInfo?.status === 'update-available' && (
+              {/* Desktop 1-Click Auto-Updater Controls */}
+              {isDesktop && desktopUpdater.state === 'available' && (
+                <div className="pro-benefits-box" style={{ borderColor: 'rgba(16,185,129,0.5)' }}>
+                  <div style={{ fontWeight: 700, color: '#34d399', fontSize: 12.5 }}>
+                    Đã sẵn sàng tải bản cập nhật v{desktopUpdater.version}
+                  </div>
+                  <button
+                    type="button"
+                    className="hw-btn primary"
+                    style={{ alignSelf: 'flex-start', marginTop: 4 }}
+                    onClick={() => void window.ictcDesktop?.downloadUpdate()}
+                  >
+                    <Download size={13} /> Tải về ngay (1 chạm)
+                  </button>
+                </div>
+              )}
+
+              {isDesktop && desktopUpdater.state === 'downloading' && (
+                <div className="pro-benefits-box">
+                  <div style={{ fontSize: 12, color: '#38bdf8' }}>
+                    Đang tải bản cập nhật... {desktopUpdater.percent ?? 0}%
+                  </div>
+                  <div style={{ height: 6, background: '#0b0e13', borderRadius: 4, overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${desktopUpdater.percent ?? 0}%`,
+                        height: '100%',
+                        background: '#38bdf8',
+                        transition: 'width 150ms linear',
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {isDesktop && desktopUpdater.state === 'downloaded' && (
+                <div className="pro-benefits-box" style={{ borderColor: '#10b981' }}>
+                  <div style={{ fontWeight: 700, color: '#34d399', fontSize: 12.5 }}>
+                    Đã tải xong bản v{desktopUpdater.version}!
+                  </div>
+                  <button
+                    type="button"
+                    className="hw-btn primary"
+                    style={{ alignSelf: 'flex-start', marginTop: 4 }}
+                    onClick={() => void window.ictcDesktop?.installUpdate()}
+                  >
+                    Khởi động lại & Cài đặt ngay
+                  </button>
+                </div>
+              )}
+
+              {/* Web fallback release banner */}
+              {!isDesktop && updateInfo?.status === 'update-available' && (
                 <div
                   style={{
                     padding: 12,
@@ -411,9 +497,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <input
                   type="checkbox"
                   checked={settings.autoCheckUpdates}
-                  onChange={(e) =>
-                    onUpdateSettings({ ...settings, autoCheckUpdates: e.target.checked })
-                  }
+                  onChange={(e) => onUpdateSettings({ ...settings, autoCheckUpdates: e.target.checked })}
                   style={{ accentColor: '#38bdf8' }}
                 />
                 <span>Tự động kiểm tra bản cập nhật mới từ GitHub khi khởi động ứng dụng</span>

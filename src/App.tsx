@@ -8,6 +8,7 @@ import {
   FolderDown,
   FolderUp,
   GitBranch,
+  Layers,
   Mic,
   Pause,
   Play,
@@ -26,13 +27,14 @@ import {
   normalizeBufferLufs,
   trimBuffer,
 } from './audio/bufferEditor';
-import { generateDemoTrack } from './audio/dspHelpers';
+import { generateBroadcastBgm, generateDemoTrack } from './audio/dspHelpers';
 import {
   APP_VERSION,
   checkGithubUpdates,
   getGithubRepoUrl,
   loadIctcSettings,
   saveIctcSettings,
+  syncPresetsOnline,
   type IctcSettings,
   type ReleaseUpdateInfo,
 } from './audio/ictcSystem';
@@ -43,11 +45,16 @@ import {
   saveUserPresets,
 } from './audio/presets';
 import {
+  DEFAULT_BGM_PARAMS,
   DEFAULT_CHAIN_ORDER,
   FX_MODULE_META,
   type AiDenoiseStatus,
   type AiDirectorMessage,
+  type AudioDeviceOption,
+  type BgmParams,
   type BroadcastStyle,
+  type DesktopUpdaterStatus,
+  type ExportFormat,
   type FxChainParams,
   type FxModuleId,
   type RackFilter,
@@ -58,6 +65,8 @@ import {
 } from './audio/types';
 import { analyzeVoiceBuffer, prescribeBroadcastParams } from './audio/voiceDoctor';
 import { AiDirectorDrawer } from './components/AiDirectorDrawer';
+import { BatchModal } from './components/BatchModal';
+import { BgmDuckingDeck } from './components/BgmDuckingDeck';
 import { BroadcastConsole } from './components/BroadcastConsole';
 import { FxRack } from './components/FxRack';
 import { IctcLogo } from './components/IctcLogo';
@@ -97,12 +106,22 @@ export function App() {
   const [currentTime, setCurrentTime] = useState(0);
   const [pitchSemitones, setPitchSemitones] = useState(0);
 
-  // Mic & Recording
+  // Mic, Device Routing & Recording
   const [micActive, setMicActive] = useState(false);
   const [micMonitor, setMicMonitor] = useState(true);
   const [isRecording, setIsRecording] = useState(false);
+  const [audioDevices, setAudioDevices] = useState<AudioDeviceOption[]>([]);
+  const [selectedInputId, setSelectedInputId] = useState('default');
+  const [selectedOutputId, setSelectedOutputId] = useState('default');
 
-  // DSP Chain State (defaults to Broadcast Announcer preset for instant MC readiness)
+  // BGM Track & AI Auto-Ducking
+  const [bgmName, setBgmName] = useState('');
+  const [bgmLoaded, setBgmLoaded] = useState(false);
+  const [bgmPlaying, setBgmPlaying] = useState(false);
+  const [bgmParams, setBgmParams] = useState<BgmParams>({ ...DEFAULT_BGM_PARAMS });
+  const [bgmDuckDb, setBgmDuckDb] = useState(0);
+
+  // DSP Chain State
   const initialPreset = FACTORY_PRESETS[0];
   const [params, setParams] = useState<FxChainParams>(() => structuredClone(initialPreset.params));
   const [chainOrder, setChainOrder] = useState<FxModuleId[]>([...DEFAULT_CHAIN_ORDER]);
@@ -116,6 +135,7 @@ export function App() {
   // Live Telemetry from Meters
   const [compReductionDb, setCompReductionDb] = useState(0);
   const [deEsserReductionDb, setDeEsserReductionDb] = useState(0);
+  const [deReverbReductionDb, setDeReverbReductionDb] = useState(0);
   const [gateOpen, setGateOpen] = useState(true);
   const [aiDenoiseStatus, setAiDenoiseStatus] = useState<AiDenoiseStatus>('idle');
 
@@ -129,27 +149,29 @@ export function App() {
     {
       id: 'welcome',
       role: 'assistant',
-      text: 'Xin chào! Tôi là Trợ lý AI Đạo diễn Âm thanh của ICTC SonicForge. Hãy mô tả chất giọng bạn muốn (ví dụ: "trầm ấm như phát thanh viên VTV", "bớt chói âm S", "khử ồn quạt mạnh") hoặc chọn gợi ý nhanh phía trên.',
+      text: 'Xin chào! Tôi là Trợ lý AI Đạo diễn Âm thanh của ICTC SonicForge v2.1. Hãy mô tả chất giọng bạn muốn (ví dụ: "trầm ấm như phát thanh viên VTV", "khử vang phòng", "bớt chói âm S") hoặc chọn gợi ý nhanh phía trên.',
       engine: 'local',
       timestamp: 'Sẵn sàng',
     },
   ]);
 
-  // ICTC Ecosystem Settings, Pro License & GitHub Updates
+  // ICTC Ecosystem Settings, Pro License, Desktop Auto-Updater & Batch Modal
   const [settings, setSettings] = useState<IctcSettings>(() => loadIctcSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<'ecosystem' | 'license' | 'updates'>('ecosystem');
   const [updateInfo, setUpdateInfo] = useState<ReleaseUpdateInfo | null>(null);
+  const [desktopUpdater, setDesktopUpdater] = useState<DesktopUpdaterStatus>({ state: 'idle' });
+  const [batchOpen, setBatchOpen] = useState(false);
 
-  // Presets
+  // Presets & Export Format
   const [userPresets, setUserPresets] = useState<StudioPreset[]>(() => loadUserPresets());
   const [activePresetId, setActivePresetId] = useState<string>(initialPreset.id);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [newPresetName, setNewPresetName] = useState('');
   const presetFileRef = useRef<HTMLInputElement | null>(null);
-
-  // Export & Toast
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('wav');
   const [isExporting, setIsExporting] = useState(false);
+
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -161,6 +183,43 @@ export function App() {
 
   const allPresets = useMemo(() => [...FACTORY_PRESETS, ...userPresets], [userPresets]);
   const isPro = settings.licensePlan === 'pro' || settings.licensePlan === 'trial';
+
+  // Enumerate Audio Input/Output Devices
+  const refreshDevices = useCallback(async () => {
+    const list = await audioEngine.enumerateAudioDevices();
+    setAudioDevices(list);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void audioEngine.enumerateAudioDevices().then((list) => {
+      if (!cancelled) setAudioDevices(list);
+    });
+    const md = navigator.mediaDevices;
+    if (!md?.addEventListener) return () => { cancelled = true; };
+    const handler = () => {
+      void audioEngine.enumerateAudioDevices().then((list) => {
+        if (!cancelled) setAudioDevices(list);
+      });
+    };
+    md.addEventListener('devicechange', handler);
+    return () => {
+      cancelled = true;
+      md.removeEventListener('devicechange', handler);
+    };
+  }, []);
+
+  // Listen to Electron Desktop Auto-Updater IPC events
+  useEffect(() => {
+    if (!window.ictcDesktop?.onUpdaterStatus) return;
+    const unsub = window.ictcDesktop.onUpdaterStatus((st) => {
+      setDesktopUpdater(st);
+      if (st.state === 'available' || st.state === 'downloaded') {
+        showToast(st.message || 'Đã có bản cập nhật mới!');
+      }
+    });
+    return unsub;
+  }, [showToast]);
 
   // Sync engine params
   useEffect(() => {
@@ -192,13 +251,17 @@ export function App() {
   }, [pitchSemitones]);
 
   useEffect(() => {
+    audioEngine.setBgmParams(bgmParams);
+  }, [bgmParams]);
+
+  useEffect(() => {
     audioEngine.setOnPlaybackEnded(() => {
       setIsPlaying(false);
       setCurrentTime(0);
     });
   }, []);
 
-  // Optional background check for GitHub updates on startup
+  // Auto-check GitHub Updates on startup
   useEffect(() => {
     if (!settings.autoCheckUpdates) return;
     let cancelled = false;
@@ -229,6 +292,7 @@ export function App() {
         !saveModalOpen &&
         !settingsOpen &&
         !aiDrawerOpen &&
+        !batchOpen &&
         document.activeElement?.tagName !== 'INPUT' &&
         document.activeElement?.tagName !== 'SELECT'
       ) {
@@ -244,7 +308,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sourceMode, audioBuffer, saveModalOpen, settingsOpen, aiDrawerOpen]);
+  }, [sourceMode, audioBuffer, saveModalOpen, settingsOpen, aiDrawerOpen, batchOpen]);
 
   const handleUpdateSettings = useCallback((next: IctcSettings) => {
     setSettings(next);
@@ -256,6 +320,89 @@ export function App() {
     setSettingsOpen(true);
   }, []);
 
+  const handleSyncPresetsCloud = async () => {
+    const res = await syncPresetsOnline(userPresets, settings);
+    if (res.ok) {
+      setUserPresets(res.presets);
+      saveUserPresets(res.presets);
+      handleUpdateSettings({
+        ...settings,
+        lastCloudSyncAt: new Date().toLocaleTimeString('vi-VN'),
+      });
+    }
+    showToast(res.message);
+  };
+
+  // BGM Handlers
+  const handleLoadBgmFile = async (file: File) => {
+    try {
+      const decoded = await audioEngine.decodeRawFile(file);
+      audioEngine.setBgmBuffer(decoded);
+      setBgmName(file.name);
+      setBgmLoaded(true);
+      setBgmPlaying(false);
+      showToast(`Đã nạp nhạc nền: ${file.name}`);
+    } catch {
+      showToast('Không thể giải mã file nhạc nền này.');
+    }
+  };
+
+  const handleLoadDemoBgm = async () => {
+    try {
+      audioEngine.ensureInitialized();
+      const bgm = await generateBroadcastBgm();
+      audioEngine.setBgmBuffer(bgm);
+      setBgmName('ICTC_Broadcast_Bed_Studio.wav');
+      setBgmLoaded(true);
+      audioEngine.playBgm();
+      setBgmPlaying(true);
+      showToast('Đang phát nhạc nền Studio (tự động hạ nhỏ khi bạn nói)');
+    } catch {
+      showToast('Không thể tạo nhạc nền Studio.');
+    }
+  };
+
+  const handleToggleBgmPlay = () => {
+    if (!bgmLoaded) return;
+    if (bgmPlaying) {
+      audioEngine.stopBgm();
+      setBgmPlaying(false);
+    } else {
+      audioEngine.playBgm();
+      setBgmPlaying(true);
+    }
+  };
+
+  // Device Routing Handlers
+  const handleSelectInput = async (deviceId: string) => {
+    setSelectedInputId(deviceId);
+    if (micActive) {
+      try {
+        await audioEngine.startMic(micMonitor, deviceId);
+        showToast('Đã chuyển Microphone đầu vào');
+      } catch {
+        showToast('Không thể chuyển sang Microphone đã chọn.');
+      }
+    }
+  };
+
+  const handleSelectOutput = async (deviceId: string) => {
+    setSelectedOutputId(deviceId);
+    audioEngine.ensureInitialized();
+    const ok = await audioEngine.setOutputDevice(deviceId);
+    const dev = audioDevices.find((d) => d.deviceId === deviceId);
+    if (ok) {
+      showToast(
+        dev?.isVirtualCable
+          ? `Đã định tuyến ra Micro ảo: ${dev.label} (chọn thiết bị này trong OBS/Zoom)`
+          : `Đã chuyển đầu ra âm thanh: ${dev?.label || 'Mặc định'}`
+      );
+    } else {
+      showToast('Trình duyệt không hỗ trợ đổi đầu ra âm thanh (dùng bản Windows Desktop .exe để hỗ trợ đầy đủ).');
+    }
+  };
+
+  // Buffer Edit & Undo/Redo
   const pushBufferEdit = useCallback(
     (nextBuf: AudioBuffer, toastMsg: string) => {
       if (audioBuffer) {
@@ -358,6 +505,8 @@ export function App() {
         if (macro === 'clean') {
           next.aiDenoise.enabled = v > 0.03;
           next.aiDenoise.strength = v;
+          next.deReverb.enabled = v > 0.25;
+          next.deReverb.amount = Math.min(0.85, v * 0.75);
           next.gate.enabled = v > 0.1;
           next.gate.threshold = Math.round(-68 + v * 26);
         } else if (macro === 'warmth') {
@@ -397,7 +546,7 @@ export function App() {
         setScanProgress(0.65);
       } else {
         showToast('Hãy nói tự nhiên trong 4 giây để AI Voice Doctor đo chất giọng của bạn...');
-        targetBuf = await audioEngine.recordMicSample(4, (pct) => setScanProgress(pct));
+        targetBuf = await audioEngine.recordMicSample(4, (pct) => setScanProgress(pct), selectedInputId);
       }
 
       if (!targetBuf) {
@@ -600,8 +749,9 @@ export function App() {
       showToast('Đã ngắt Microphone');
     } else {
       try {
-        await audioEngine.startMic(micMonitor);
+        await audioEngine.startMic(micMonitor, selectedInputId);
         setMicActive(true);
+        void refreshDevices();
         showToast('Microphone đã kết nối vào dàn AI Phát thanh viên');
       } catch {
         showToast('Không có quyền truy cập Microphone hoặc không tìm thấy thiết bị.');
@@ -649,8 +799,8 @@ export function App() {
     const found = allPresets.find((p) => p.id === presetId);
     if (!found) return;
     setActivePresetId(found.id);
-    setParams(structuredClone(found.params));
-    setChainOrder([...found.chainOrder]);
+    setParams({ ...structuredClone(DEFAULT_FX_PARAMS), ...structuredClone(found.params) });
+    setChainOrder([...DEFAULT_CHAIN_ORDER]);
     setMasterGainDb(found.masterGain);
     setPitchSemitones(found.pitchSemitones);
     setGlobalBypass(false);
@@ -737,22 +887,26 @@ export function App() {
     }
   };
 
-  const handleExportWav = async () => {
+  const handleExportAudio = async () => {
     if (!audioBuffer || isExporting) return;
     setIsExporting(true);
-    showToast('Đang render file WAV Stereo 48 kHz qua toàn bộ chuỗi AI & FX...');
+    showToast(
+      exportFormat === 'mp3'
+        ? 'Đang render & nén MP3 320 kbps qua toàn bộ 11 module AI & FX...'
+        : 'Đang render WAV Stereo 48 kHz qua toàn bộ 11 module AI & FX...'
+    );
     try {
-      const wavBlob = await audioEngine.renderProcessedWav();
-      const url = URL.createObjectURL(wavBlob);
+      const blob = await audioEngine.renderProcessedAudio(exportFormat);
+      const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       const baseName = fileName.replace(/\.[^.]+$/, '') || 'ictc_sonicforge_voice';
       a.href = url;
-      a.download = `${baseName}_broadcast.wav`;
+      a.download = `${baseName}_broadcast.${exportFormat}`;
       a.click();
       URL.revokeObjectURL(url);
-      showToast('Xuất file WAV thành công!');
+      showToast(`Xuất file ${exportFormat.toUpperCase()} thành công!`);
     } catch {
-      showToast('Lỗi khi xuất file WAV.');
+      showToast(`Lỗi khi xuất file ${exportFormat.toUpperCase()}.`);
     } finally {
       setIsExporting(false);
     }
@@ -762,12 +916,16 @@ export function App() {
     (t: {
       compReductionDb: number;
       deEsserReductionDb: number;
+      deReverbReductionDb: number;
       vocalRiderGainDb: number;
+      bgmDuckDb: number;
       gateOpen: boolean;
       aiDenoiseStatus: AiDenoiseStatus;
     }) => {
       setCompReductionDb(t.compReductionDb);
       setDeEsserReductionDb(t.deEsserReductionDb);
+      setDeReverbReductionDb(t.deReverbReductionDb);
+      setBgmDuckDb(t.bgmDuckDb);
       setGateOpen(t.gateOpen);
       setAiDenoiseStatus(t.aiDenoiseStatus);
     },
@@ -775,6 +933,10 @@ export function App() {
   );
 
   const isUserPresetActive = userPresets.some((p) => p.id === activePresetId);
+  const hasUpdateBadge =
+    updateInfo?.status === 'update-available' ||
+    desktopUpdater.state === 'available' ||
+    desktopUpdater.state === 'downloaded';
 
   return (
     <div className="studio-shell">
@@ -868,7 +1030,7 @@ export function App() {
           </button>
         </div>
 
-        {/* Right: Presets, Export, GitHub & ICTC Settings */}
+        {/* Right: Presets, WAV/MP3 Export, Batch, GitHub & Settings */}
         <div className="transport-controls" style={{ flexWrap: 'wrap' }}>
           <select
             className="studio-select"
@@ -952,13 +1114,33 @@ export function App() {
 
           <button
             type="button"
+            className="hw-btn"
+            onClick={() => setBatchOpen(true)}
+            title="Xử lý hàng loạt nhiều file thu âm cùng lúc (WAV/MP3)"
+          >
+            <Layers size={13} color="#38bdf8" /> Hàng loạt
+          </button>
+
+          <select
+            className="studio-select"
+            style={{ width: 72, padding: '0 6px', fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
+            aria-label="Định dạng xuất"
+            value={exportFormat}
+            onChange={(e) => setExportFormat(e.target.value as ExportFormat)}
+          >
+            <option value="wav">WAV</option>
+            <option value="mp3">MP3</option>
+          </select>
+
+          <button
+            type="button"
             className="hw-btn primary"
             disabled={!audioBuffer || isExporting}
-            onClick={handleExportWav}
-            title="Render và tải xuống file WAV Stereo đã áp dụng toàn bộ AI & FX"
+            onClick={handleExportAudio}
+            title="Render và tải xuống file WAV/MP3 đã áp dụng toàn bộ AI & FX"
           >
             <Download size={14} />
-            {isExporting ? 'Đang xuất...' : 'Xuất WAV'}
+            {isExporting ? 'Đang xuất...' : `Xuất ${exportFormat.toUpperCase()}`}
           </button>
 
           <a
@@ -974,13 +1156,13 @@ export function App() {
 
           <button
             type="button"
-            className={`hw-btn icon-only ${updateInfo?.status === 'update-available' ? 'active-emerald' : ''}`}
+            className={`hw-btn icon-only ${hasUpdateBadge ? 'active-emerald' : ''}`}
             title="Cài đặt ICTC, Quản lý Key Pro & Cập nhật phiên bản"
             onClick={() => openSettingsTab('ecosystem')}
             style={{ position: 'relative' }}
           >
             <Settings size={15} />
-            {updateInfo?.status === 'update-available' && (
+            {hasUpdateBadge && (
               <span
                 style={{
                   position: 'absolute',
@@ -1039,6 +1221,25 @@ export function App() {
         />
       </section>
 
+      {/* BGM Track + AI Auto-Ducking & Input/Output Virtual Mic Routing */}
+      <BgmDuckingDeck
+        bgmName={bgmName}
+        bgmLoaded={bgmLoaded}
+        bgmPlaying={bgmPlaying}
+        bgmParams={bgmParams}
+        bgmDuckDb={bgmDuckDb}
+        devices={audioDevices}
+        selectedInputId={selectedInputId}
+        selectedOutputId={selectedOutputId}
+        onLoadBgmFile={handleLoadBgmFile}
+        onLoadDemoBgm={handleLoadDemoBgm}
+        onToggleBgmPlay={handleToggleBgmPlay}
+        onBgmParamsChange={(patch) => setBgmParams((prev) => ({ ...prev, ...patch }))}
+        onRefreshDevices={() => void refreshDevices()}
+        onSelectInput={(id) => void handleSelectInput(id)}
+        onSelectOutput={(id) => void handleSelectOutput(id)}
+      />
+
       {/* AI Broadcast Macro Strip & AI Voice Doctor */}
       <BroadcastConsole
         broadcastStyle={broadcastStyle}
@@ -1065,7 +1266,7 @@ export function App() {
             style={{ padding: '3px 8px', fontSize: 11 }}
             onClick={() => setRackFilter('broadcast')}
           >
-            Giọng nói (6)
+            Giọng nói (7)
           </button>
           <button
             type="button"
@@ -1073,7 +1274,7 @@ export function App() {
             style={{ padding: '3px 8px', fontSize: 11 }}
             onClick={() => setRackFilter('all')}
           >
-            Tất cả (10)
+            Tất cả (11)
           </button>
           <button
             type="button"
@@ -1129,13 +1330,14 @@ export function App() {
         })}
       </nav>
 
-      {/* Pro FX Rack */}
+      {/* Pro FX Rack (11 Modules) */}
       <FxRack
         params={params}
         chainOrder={chainOrder}
         rackFilter={rackFilter}
         compReductionDb={compReductionDb}
         deEsserReductionDb={deEsserReductionDb}
+        deReverbReductionDb={deReverbReductionDb}
         gateOpen={gateOpen}
         aiDenoiseStatus={aiDenoiseStatus}
         onUpdateModule={handleUpdateModule}
@@ -1153,9 +1355,7 @@ export function App() {
             style={{ border: 'none', background: 'transparent', color: '#38bdf8', fontSize: 11 }}
             onClick={() => openSettingsTab('updates')}
           >
-            {updateInfo?.status === 'update-available'
-              ? `Có bản mới v${updateInfo.latestVersion}!`
-              : 'Kiểm tra cập nhật'}
+            {hasUpdateBadge ? 'Có bản cập nhật mới!' : 'Kiểm tra cập nhật'}
           </button>
           <button
             type="button"
@@ -1189,16 +1389,27 @@ export function App() {
         }}
       />
 
-      {/* ICTC Settings, License & Updates Popup */}
+      {/* Batch Processor Modal */}
+      {batchOpen && (
+        <BatchModal
+          open={batchOpen}
+          onClose={() => setBatchOpen(false)}
+          onShowToast={showToast}
+        />
+      )}
+
+      {/* ICTC Settings, Online License & 1-Click Auto-Updater Modal */}
       {settingsOpen && (
         <SettingsModal
           open={settingsOpen}
           initialTab={settingsInitialTab}
           settings={settings}
           updateInfo={updateInfo}
+          desktopUpdater={desktopUpdater}
           onClose={() => setSettingsOpen(false)}
           onUpdateSettings={handleUpdateSettings}
           onUpdateInfoChange={setUpdateInfo}
+          onSyncPresetsCloud={handleSyncPresetsCloud}
           onShowToast={showToast}
         />
       )}
@@ -1213,7 +1424,7 @@ export function App() {
           >
             <div style={{ fontSize: 15, fontWeight: 600 }}>Lưu Preset Studio mới</div>
             <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-              Lưu toàn bộ thông số 10 module FX, thứ tự Signal Chain, Pitch và Master Gain vào trình duyệt.
+              Lưu toàn bộ thông số 11 module FX, thứ tự Signal Chain, Pitch và Master Gain vào trình duyệt.
             </div>
             <input
               type="text"

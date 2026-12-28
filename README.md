@@ -1,6 +1,6 @@
 # 🎙️ ICTC SonicForge — AI Broadcast & Pro Audio FX Studio
 
-[![Version](https://img.shields.io/badge/version-2.0.0-38bdf8.svg)](https://github.com/huyictc-source/ictc-sonicforge-studio/releases)
+[![Version](https://img.shields.io/badge/version-2.1.0-38bdf8.svg)](https://github.com/huyictc-source/ictc-sonicforge-studio/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20PC%20%7C%20Web-f2a93b.svg)](#)
 [![Engine](https://img.shields.io/badge/DSP-Web%20Audio%2048kHz%20%2B%20RNNoise%20WASM-10b981.svg)](#)
 [![Ecosystem](https://img.shields.io/badge/Ecosystem-ICTC-0ea5e9.svg)](#)
@@ -33,8 +33,8 @@
 ## 💻 Tải bản cài đặt Windows PC
 
 Tải trực tiếp bộ cài đặt `.exe` mới nhất tại trang **[GitHub Releases](https://github.com/huyictc-source/ictc-sonicforge-studio/releases)**:
-- `ICTC-SonicForge-Setup-2.0.0.exe` — Bộ cài đặt chuẩn Windows (khuyên dùng)
-- `ICTC-SonicForge-Portable-2.0.0.exe` — Bản chạy ngay không cần cài đặt
+- `ICTC-SonicForge-Setup-2.1.0.exe` — Bộ cài đặt chuẩn Windows (khuyên dùng, hỗ trợ tự động cập nhật 1 chạm)
+- `ICTC-SonicForge-Portable-2.1.0.exe` — Bản chạy ngay không cần cài đặt
 
 ---
 

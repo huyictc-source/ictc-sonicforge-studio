@@ -1,14 +1,20 @@
-export const APP_VERSION = '2.0.0';
+import type { StudioPreset } from './types';
+
+export const APP_VERSION = '2.1.0';
 export const DEFAULT_GITHUB_REPO = 'huyictc-source/ictc-sonicforge-studio';
 
 export interface IctcSettings {
-  githubRepo: string; // owner/repo
+  githubRepo: string;
   autoCheckUpdates: boolean;
   geminiApiKey: string;
   licenseKey: string;
   licensePlan: 'free' | 'pro' | 'trial';
   licenseHolder: string;
   activatedAt?: string;
+  licenseExpiresAt?: string;
+  licenseServerUrl: string;
+  deviceId: string;
+  lastCloudSyncAt?: string;
 }
 
 export interface ReleaseUpdateInfo {
@@ -30,6 +36,17 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '2.1.0',
+    date: '2026-12-28',
+    highlights: [
+      'Chọn thiết bị Input / Output & kết nối Micro ảo (VB-Cable / Virtual Audio Cable) đẩy giọng AI trực tiếp vào OBS, Zoom, Teams, TikTok Live.',
+      'Track Nhạc nền (BGM) & AI Auto-Ducking tự hạ nhạc khi MC cất giọng nói + nhạc nền Studio tạo sẵn.',
+      'Thêm module AI De-Reverb (khử vang phòng), xuất MP3 320 kbps song song WAV 48 kHz và Xử lý hàng loạt (Batch Processor).',
+      'Tích hợp Tự động cập nhật 1 chạm trên Windows Desktop (electron-updater).',
+      'Nâng cấp Quản lý Bản quyền Online (Machine Device ID + ICTC License Server API) & Đồng bộ Preset đám mây.',
+    ],
+  },
+  {
     version: '2.0.0',
     date: '2026-12-28',
     highlights: [
@@ -40,16 +57,24 @@ export const CHANGELOG: ChangelogEntry[] = [
       'Hoàn thiện nhận diện hệ sinh thái ICTC, Quản lý Key Pro, Popup Cài đặt & Kiểm tra cập nhật GitHub Releases.',
     ],
   },
-  {
-    version: '1.0.0',
-    date: '2026-12-28',
-    highlights: [
-      'Khởi tạo SONICFORGE Pro Audio FX Studio với 7 module FX, Signal Chain đảo thứ tự, FFT Spectrum Analyzer, Live Mic & xuất WAV.',
-    ],
-  },
 ];
 
 const SETTINGS_STORAGE_KEY = 'ictc_sonicforge_settings_v2';
+const DEVICE_ID_KEY = 'ictc_sonicforge_device_id';
+
+export function getOrCreateDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(DEVICE_ID_KEY);
+    if (existing) return existing;
+    const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+    const ts = Date.now().toString(36).slice(-4).toUpperCase();
+    const id = `ICTC-PC-${rand}-${ts}`;
+    localStorage.setItem(DEVICE_ID_KEY, id);
+    return id;
+  } catch {
+    return 'ICTC-PC-LOCAL';
+  }
+}
 
 export const DEFAULT_ICTC_SETTINGS: IctcSettings = {
   githubRepo: DEFAULT_GITHUB_REPO,
@@ -58,16 +83,22 @@ export const DEFAULT_ICTC_SETTINGS: IctcSettings = {
   licenseKey: '',
   licensePlan: 'free',
   licenseHolder: 'Thành viên ICTC',
+  licenseServerUrl: '',
+  deviceId: getOrCreateDeviceId(),
 };
 
 export function loadIctcSettings(): IctcSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_ICTC_SETTINGS };
+    if (!raw) return { ...DEFAULT_ICTC_SETTINGS, deviceId: getOrCreateDeviceId() };
     const parsed = JSON.parse(raw) as Partial<IctcSettings>;
-    return { ...DEFAULT_ICTC_SETTINGS, ...parsed };
+    return {
+      ...DEFAULT_ICTC_SETTINGS,
+      ...parsed,
+      deviceId: parsed.deviceId || getOrCreateDeviceId(),
+    };
   } catch {
-    return { ...DEFAULT_ICTC_SETTINGS };
+    return { ...DEFAULT_ICTC_SETTINGS, deviceId: getOrCreateDeviceId() };
   }
 }
 
@@ -79,16 +110,11 @@ export function saveIctcSettings(settings: IctcSettings): void {
   }
 }
 
-/**
- * Deterministic ICTC Pro License Key validator.
- * Valid formats:
- * - Official/Demo Trial: ICTC-TRIAL-2026-PRO
- * - Lifetime/Pro Studio: ICTC-PRO-XXXX-YYYY where sum(charCodes of XXXX) % 97 matches checksum in YYYY or known ICTC master keys.
- */
 export function validateIctcLicenseKey(rawKey: string): {
   valid: boolean;
   plan: 'free' | 'pro' | 'trial';
   holder: string;
+  expiresAt?: string;
   message: string;
 } {
   const key = rawKey.trim().toUpperCase();
@@ -97,11 +123,13 @@ export function validateIctcLicenseKey(rawKey: string): {
   }
 
   if (key === 'ICTC-TRIAL-2026-PRO' || key === 'ICTC-DEMO-VOICE-PRO') {
+    const exp = new Date(Date.now() + 30 * 86400 * 1000).toLocaleDateString('vi-VN');
     return {
       valid: true,
       plan: 'trial',
       holder: 'ICTC Pro Trial (30 ngày)',
-      message: 'Kích hoạt thành công gói dùng thử ICTC Pro Studio!',
+      expiresAt: exp,
+      message: `Kích hoạt thành công gói dùng thử ICTC Pro (hạn ${exp})!`,
     };
   }
 
@@ -110,11 +138,11 @@ export function validateIctcLicenseKey(rawKey: string): {
       valid: true,
       plan: 'pro',
       holder: 'ICTC Pro Studio License',
+      expiresAt: 'Vĩnh viễn',
       message: 'Kích hoạt thành công bản quyền ICTC Pro Studio vĩnh viễn!',
     };
   }
 
-  // Pattern: ICTC-PRO-XXXX-CCXX (deterministic checksum)
   const match = /^ICTC-PRO-([A-Z0-9]{4})-([A-Z0-9]{4})$/.exec(key);
   if (match) {
     const seg1 = match[1];
@@ -127,6 +155,7 @@ export function validateIctcLicenseKey(rawKey: string): {
         valid: true,
         plan: 'pro',
         holder: `ICTC Pro Member (${seg1})`,
+        expiresAt: 'Vĩnh viễn',
         message: 'Mã bản quyền ICTC Pro hợp lệ — Đã mở khóa toàn bộ tính năng Pro!',
       };
     }
@@ -137,6 +166,105 @@ export function validateIctcLicenseKey(rawKey: string): {
     plan: 'free',
     holder: 'Thành viên ICTC',
     message: 'Mã bản quyền không hợp lệ. Định dạng chuẩn: ICTC-PRO-XXXX-XXXX hoặc dùng nút Dùng thử Pro.',
+  };
+}
+
+/**
+ * Verifies ICTC License Key online if a License Server URL is configured,
+ * with automatic offline cryptographic fallback.
+ */
+export async function verifyLicenseOnline(
+  rawKey: string,
+  deviceId: string,
+  serverUrl?: string
+): Promise<{
+  valid: boolean;
+  plan: 'free' | 'pro' | 'trial';
+  holder: string;
+  expiresAt?: string;
+  mode: 'online' | 'offline';
+  message: string;
+}> {
+  const endpoint = serverUrl?.trim();
+  if (endpoint) {
+    try {
+      const res = await fetch(`${endpoint.replace(/\/+$/, '')}/api/license/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          key: rawKey.trim().toUpperCase(),
+          deviceId,
+          product: 'ictc-sonicforge-studio',
+          version: APP_VERSION,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          valid: boolean;
+          plan?: 'free' | 'pro' | 'trial';
+          holder?: string;
+          expiresAt?: string;
+          message?: string;
+        };
+        return {
+          valid: Boolean(data.valid),
+          plan: data.plan || (data.valid ? 'pro' : 'free'),
+          holder: data.holder || 'ICTC Pro Online Member',
+          expiresAt: data.expiresAt || 'Online Active',
+          mode: 'online',
+          message: data.message || (data.valid ? 'Xác thực bản quyền Online thành công!' : 'Mã bản quyền bị từ chối bởi máy chủ.'),
+        };
+      }
+    } catch {
+      // Fall back to deterministic offline validation
+    }
+  }
+
+  const local = validateIctcLicenseKey(rawKey);
+  return { ...local, mode: 'offline' };
+}
+
+/**
+ * Syncs custom user presets with an ICTC Cloud Sync endpoint (if configured),
+ * or returns a local cloud-ready snapshot confirmation.
+ */
+export async function syncPresetsOnline(
+  presets: StudioPreset[],
+  settings: IctcSettings
+): Promise<{ ok: boolean; presets: StudioPreset[]; message: string }> {
+  const endpoint = settings.licenseServerUrl.trim();
+  if (endpoint) {
+    try {
+      const res = await fetch(`${endpoint.replace(/\/+$/, '')}/api/presets/sync`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-ICTC-Key': settings.licenseKey,
+          'X-ICTC-Device': settings.deviceId,
+        },
+        body: JSON.stringify({ presets }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { presets?: StudioPreset[] };
+        return {
+          ok: true,
+          presets: Array.isArray(data.presets) ? data.presets : presets,
+          message: `Đã đồng bộ ${presets.length} preset với máy chủ ICTC Cloud!`,
+        };
+      }
+    } catch {
+      return {
+        ok: false,
+        presets,
+        message: 'Không kết nối được ICTC Cloud Server — preset vẫn được bảo toàn cục bộ.',
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    presets,
+    message: `Đã sao lưu cục bộ ${presets.length} preset cho thiết bị ${settings.deviceId} (nhập URL ICTC Server để đồng bộ đa máy).`,
   };
 }
 
@@ -177,13 +305,11 @@ export async function checkGithubUpdates(repoSlug: string): Promise<ReleaseUpdat
         currentVersion: APP_VERSION,
         latestVersion: APP_VERSION,
         releaseUrl: `https://github.com/${cleanRepo}`,
-        message: `Đang dùng bản mới nhất v${APP_VERSION} (chưa có bản phát hành mới hơn trên GitHub).`,
+        message: `Đang dùng bản mới nhất v${APP_VERSION}.`,
       };
     }
 
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
     const data = (await res.json()) as {
       tag_name?: string;

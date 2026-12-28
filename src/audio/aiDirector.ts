@@ -76,12 +76,14 @@ function runLocalSemanticDirector(
     actions.push(`Tăng độ rõ & sáng giọng (Presence ${next.eq.highMidGain.toFixed(1)} dB + Air ${Math.round(next.exciter.air * 100)}%)`);
   }
 
-  if (/(nghẹt|đục|ồm|boxy|mũi|vang phòng)/.test(q)) {
+  if (/(nghẹt|đục|ồm|boxy|mũi|vang phòng|khử vang|echo)/.test(q)) {
     next.eq.enabled = true;
     next.eq.lowMidGain = clamp(next.eq.lowMidGain - 2.6 * scale, -10, 0);
     next.eq.lowMidFreq = fp ? Math.round(fp.fundamentalHz * 2.5) : 380;
+    next.deReverb.enabled = true;
+    next.deReverb.amount = clamp(0.65 * scale, 0.3, 1);
     next.reverb.enabled = false;
-    actions.push(`Cắt vùng đục/nghẹt mũi (${next.eq.lowMidGain.toFixed(1)} dB @ ${next.eq.lowMidFreq} Hz) và tắt Reverb thừa`);
+    actions.push(`Bật AI De-Reverb (${Math.round(next.deReverb.amount * 100)}%) khử vang phòng + cắt đục ${next.eq.lowMidGain.toFixed(1)} dB @ ${next.eq.lowMidFreq} Hz`);
   }
 
   if (/(chói|rít|âm s|xì|sibilan|gắt)/.test(q)) {

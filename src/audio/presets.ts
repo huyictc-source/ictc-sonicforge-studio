@@ -5,6 +5,12 @@ export const DEFAULT_FX_PARAMS: FxChainParams = {
     enabled: false,
     strength: 0.78,
   },
+  deReverb: {
+    enabled: false,
+    amount: 0.55,
+    sensitivity: -34,
+    tightness: 0.11,
+  },
   gate: {
     enabled: false,
     threshold: -52,
@@ -87,6 +93,7 @@ export const FACTORY_PRESETS: StudioPreset[] = [
     description: 'Giọng trầm ấm, dày nội lực, sạch nhiễu nền, cắt âm S chói và nén đều chuẩn phát sóng -16 LUFS.',
     params: {
       aiDenoise: { enabled: true, strength: 0.8 },
+      deReverb: { enabled: true, amount: 0.45, sensitivity: -35, tightness: 0.12 },
       gate: { enabled: true, threshold: -50, highPass: 82, lowPass: 16500, release: 0.16 },
       eq: {
         enabled: true,
@@ -120,6 +127,7 @@ export const FACTORY_PRESETS: StudioPreset[] = [
     description: 'Đẩy độ rõ câu chữ (3.5 kHz), lực nén chắc tay, khử ồn mạnh giúp giọng nổi bật và tràn năng lượng.',
     params: {
       aiDenoise: { enabled: true, strength: 0.85 },
+      deReverb: { enabled: true, amount: 0.55, sensitivity: -32, tightness: 0.1 },
       gate: { enabled: true, threshold: -46, highPass: 95, lowPass: 17000, release: 0.12 },
       eq: {
         enabled: true,
@@ -153,6 +161,7 @@ export const FACTORY_PRESETS: StudioPreset[] = [
     description: 'Chất âm gần micro kiểu Shure SM7B: ấm áp, mềm mại, nghe lâu không mỏi tai.',
     params: {
       aiDenoise: { enabled: true, strength: 0.72 },
+      deReverb: { enabled: true, amount: 0.35, sensitivity: -38, tightness: 0.14 },
       gate: { enabled: true, threshold: -54, highPass: 72, lowPass: 16000, release: 0.2 },
       eq: {
         enabled: true,
@@ -186,6 +195,7 @@ export const FACTORY_PRESETS: StudioPreset[] = [
     description: 'Trong trẻo, giữ nguyên sắc thái tự nhiên, loại bỏ ồn nền và làm dịu âm gió nhẹ nhàng.',
     params: {
       aiDenoise: { enabled: true, strength: 0.68 },
+      deReverb: { enabled: true, amount: 0.3, sensitivity: -40, tightness: 0.16 },
       gate: { enabled: true, threshold: -58, highPass: 68, lowPass: 17500, release: 0.24 },
       eq: {
         enabled: true,
@@ -219,6 +229,7 @@ export const FACTORY_PRESETS: StudioPreset[] = [
     description: 'AI Denoise 95% + Noise Gate chặt cho môi trường quạt, máy lạnh, gõ bàn phím.',
     params: {
       aiDenoise: { enabled: true, strength: 0.95 },
+      deReverb: { enabled: true, amount: 0.7, sensitivity: -30, tightness: 0.08 },
       gate: { enabled: true, threshold: -44, highPass: 100, lowPass: 15500, release: 0.12 },
       eq: {
         enabled: true,
@@ -262,6 +273,7 @@ export const FACTORY_PRESETS: StudioPreset[] = [
     description: 'Giọng hát/thu âm ấm áp với Plate Reverb, Chorus nhẹ và màu đèn Tube.',
     params: {
       aiDenoise: { enabled: false, strength: 0.5 },
+      deReverb: { enabled: false, amount: 0.3, sensitivity: -36, tightness: 0.12 },
       gate: { enabled: true, threshold: -54, highPass: 70, lowPass: 18000, release: 0.18 },
       eq: {
         enabled: true,
@@ -295,6 +307,7 @@ export const FACTORY_PRESETS: StudioPreset[] = [
     description: 'Màu băng cassette cổ điển, lọc băng thông hẹp và tiếng phòng ấm.',
     params: {
       aiDenoise: { enabled: false, strength: 0.5 },
+      deReverb: { enabled: false, amount: 0.3, sensitivity: -36, tightness: 0.12 },
       gate: { enabled: true, threshold: -78, highPass: 220, lowPass: 3400, release: 0.2 },
       eq: {
         enabled: true,
