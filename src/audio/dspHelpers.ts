@@ -1,5 +1,5 @@
-import { Mp3Encoder } from '@breezystack/lamejs';
 import type { ReverbRoomType, SaturationMode } from './types';
+import { encodeMp3InWorker } from './workerClient';
 
 export function dbToGain(db: number): number {
   if (db <= -96) return 0;
@@ -327,9 +327,14 @@ export function encodeWav(buffer: AudioBuffer): Blob {
 }
 
 /**
- * Encodes an AudioBuffer into a high-quality 320 kbps Stereo MP3 Blob using lamejs.
+ * Encodes an AudioBuffer into a high-quality 320 kbps Stereo MP3 Blob.
+ * Runs off-main-thread inside dspWorker (and lazy-loads lamejs to shrink main bundle).
  */
-export function encodeMp3(buffer: AudioBuffer, kbps = 320): Blob {
+export async function encodeMp3(buffer: AudioBuffer, kbps = 320): Promise<Blob> {
+  const workerBlob = await encodeMp3InWorker(buffer, kbps);
+  if (workerBlob) return workerBlob;
+
+  const { Mp3Encoder } = await import('@breezystack/lamejs');
   const numChannels = Math.min(2, buffer.numberOfChannels);
   const sampleRate = buffer.sampleRate;
   const encoder = new Mp3Encoder(numChannels, sampleRate, kbps);

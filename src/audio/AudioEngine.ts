@@ -1793,7 +1793,7 @@ export class AudioEngine {
       rendered = normalizeBufferLufs(rendered, options.normalizeTargetLufs, -1.0);
     }
 
-    return format === 'mp3' ? encodeMp3(rendered, 320) : encodeWav(rendered);
+    return format === 'mp3' ? await encodeMp3(rendered, 320) : encodeWav(rendered);
   }
 }
 

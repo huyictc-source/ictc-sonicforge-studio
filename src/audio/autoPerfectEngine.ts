@@ -2,6 +2,7 @@ import { aiTrimDeadAir, measureIntegratedLufs } from './bufferEditor';
 import { dbToGain, gainToDb } from './dspHelpers';
 import type { BroadcastStyle } from './types';
 import { analyzeVoiceBuffer } from './voiceDoctor';
+import { runAutoPerfectCoreInWorker } from './workerClient';
 
 export interface AutoPerfectOptions {
   style: BroadcastStyle;
@@ -547,34 +548,63 @@ export async function runAutoPerfectMastering(
   let clicksRepaired = 0;
   let silenceRemovedSec = 0;
 
-  // Stage 1: DC Offset & Plosive De-Pop
-  await reportStage(1, 'Khử nhiễu hạ âm (DC) & triệt âm nổ gió P/B/T...');
-  if (options.deClickAndDePop) {
-    for (let ch = 0; ch < working.numberOfChannels; ch++) {
-      plosivesTamed += stageDePopAndDc(working.getChannelData(ch), working.sampleRate, options.strength);
-    }
-  }
-
-  // Stage 2: Mouth-Click De-Clicker
-  await reportStage(2, 'Phát hiện & sửa tiếng tách miệng / click (Cubic Interpolation)...');
-  if (options.deClickAndDePop) {
-    for (let ch = 0; ch < working.numberOfChannels; ch++) {
-      clicksRepaired += stageDeClick(working.getChannelData(ch), options.strength);
-    }
-  }
-
-  // Stage 3: STFT Ephraim-Malah Wiener Spectral Restoration
-  await reportStage(3, 'Khử ồn & làm sạch phổ STFT Wiener (Ephraim-Malah MMSE)...');
-  if (options.spectralDenoise) {
-    for (let ch = 0; ch < working.numberOfChannels; ch++) {
-      stageSpectralWienerRestore(working.getChannelData(ch), options.strength);
-    }
-  }
-
-  // Stage 4: Speech-Aware Syllabic Auto-Leveler
-  await reportStage(4, 'Cân bằng âm lượng theo âm tiết (AI Syllabic Leveler)...');
+  // Stages 1–4: Prefer off-main-thread Web Worker for zero UI jank on long podcasts
+  const rawChannels: Float32Array[] = [];
   for (let ch = 0; ch < working.numberOfChannels; ch++) {
-    stageSyllabicVocalLeveler(working.getChannelData(ch), working.sampleRate, options.strength);
+    rawChannels.push(working.getChannelData(ch));
+  }
+
+  const workerResult = await runAutoPerfectCoreInWorker(
+    rawChannels,
+    working.sampleRate,
+    {
+      deClickAndDePop: options.deClickAndDePop,
+      spectralDenoise: options.spectralDenoise,
+      strength: options.strength,
+    },
+    (p) => {
+      onProgress?.({
+        stageIndex: p.stageIndex,
+        totalStages: 7,
+        label: p.label,
+        percent: p.percent,
+      });
+    }
+  );
+
+  if (workerResult) {
+    plosivesTamed = workerResult.plosivesTamed;
+    clicksRepaired = workerResult.clicksRepaired;
+    for (let ch = 0; ch < working.numberOfChannels; ch++) {
+      working.getChannelData(ch).set(workerResult.channels[ch]);
+    }
+  } else {
+    // Fallback on environments without Web Workers (e.g., Node/Vitest)
+    await reportStage(1, 'Khử nhiễu hạ âm (DC) & triệt âm nổ gió P/B/T...');
+    if (options.deClickAndDePop) {
+      for (let ch = 0; ch < working.numberOfChannels; ch++) {
+        plosivesTamed += stageDePopAndDc(working.getChannelData(ch), working.sampleRate, options.strength);
+      }
+    }
+
+    await reportStage(2, 'Phát hiện & sửa tiếng tách miệng / click (Cubic Interpolation)...');
+    if (options.deClickAndDePop) {
+      for (let ch = 0; ch < working.numberOfChannels; ch++) {
+        clicksRepaired += stageDeClick(working.getChannelData(ch), options.strength);
+      }
+    }
+
+    await reportStage(3, 'Khử ồn & làm sạch phổ STFT Wiener (Ephraim-Malah MMSE)...');
+    if (options.spectralDenoise) {
+      for (let ch = 0; ch < working.numberOfChannels; ch++) {
+        stageSpectralWienerRestore(working.getChannelData(ch), options.strength);
+      }
+    }
+
+    await reportStage(4, 'Cân bằng âm lượng theo âm tiết (AI Syllabic Leveler)...');
+    for (let ch = 0; ch < working.numberOfChannels; ch++) {
+      stageSyllabicVocalLeveler(working.getChannelData(ch), working.sampleRate, options.strength);
+    }
   }
 
   // Stage 5: Reference Spectral Tilt Matching + Broadcast Polish

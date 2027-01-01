@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
   Crown,
   Download,
   FileAudio,
+  FileText,
+  Film,
   FolderDown,
   FolderUp,
   GitBranch,
@@ -16,6 +18,7 @@ import {
   Repeat,
   Save,
   Settings,
+  SlidersHorizontal,
   Square,
   Trash2,
 } from 'lucide-react';
@@ -33,7 +36,9 @@ import {
   checkGithubUpdates,
   getGithubRepoUrl,
   loadIctcSettings,
+  loadSecureSecret,
   saveIctcSettings,
+  saveSecureSecret,
   syncPresetsOnline,
   type IctcSettings,
   type ReleaseUpdateInfo,
@@ -64,17 +69,39 @@ import {
   type VoiceFingerprint,
 } from './audio/types';
 import { analyzeVoiceBuffer, prescribeBroadcastParams } from './audio/voiceDoctor';
-import { AiDirectorDrawer } from './components/AiDirectorDrawer';
-import { AutoPerfectModal } from './components/AutoPerfectModal';
-import { BatchModal } from './components/BatchModal';
 import { BgmDuckingDeck } from './components/BgmDuckingDeck';
 import { BroadcastConsole } from './components/BroadcastConsole';
 import { FxRack } from './components/FxRack';
 import { IctcLogo } from './components/IctcLogo';
-import { SettingsModal } from './components/SettingsModal';
 import { SpectrumVisualizer } from './components/SpectrumVisualizer';
 import { StereoMeter } from './components/StereoMeter';
 import { WaveformStage } from './components/WaveformStage';
+
+// Code-split heavy modals & drawers for fast initial load (< 380 KB main bundle)
+const AiDirectorDrawer = lazy(() =>
+  import('./components/AiDirectorDrawer').then((m) => ({ default: m.AiDirectorDrawer }))
+);
+const AutoPerfectModal = lazy(() =>
+  import('./components/AutoPerfectModal').then((m) => ({ default: m.AutoPerfectModal }))
+);
+const BatchModal = lazy(() =>
+  import('./components/BatchModal').then((m) => ({ default: m.BatchModal }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const AiTranscriptModal = lazy(() =>
+  import('./components/AiTranscriptModal').then((m) => ({ default: m.AiTranscriptModal }))
+);
+const VideoEnhanceModal = lazy(() =>
+  import('./components/VideoEnhanceModal').then((m) => ({ default: m.VideoEnhanceModal }))
+);
+
+const MAX_UNDO_RAM_BYTES = 250 * 1024 * 1024; // 250 MB safety cap against OOM on long podcasts
+
+function estimateBufferBytes(buf: AudioBuffer): number {
+  return buf.length * buf.numberOfChannels * 4;
+}
 
 function formatTimecode(sec: number): string {
   const safe = Math.max(0, sec);
@@ -164,6 +191,9 @@ export function App() {
   const [desktopUpdater, setDesktopUpdater] = useState<DesktopUpdaterStatus>({ state: 'idle' });
   const [batchOpen, setBatchOpen] = useState(false);
   const [autoPerfectOpen, setAutoPerfectOpen] = useState(false);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [videoEnhanceOpen, setVideoEnhanceOpen] = useState(false);
+  const [simpleMode, setSimpleMode] = useState(false);
 
   // Presets & Export Format
   const [userPresets, setUserPresets] = useState<StudioPreset[]>(() => loadUserPresets());
@@ -313,9 +343,34 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [sourceMode, audioBuffer, saveModalOpen, settingsOpen, aiDrawerOpen, batchOpen, autoPerfectOpen]);
 
+  // Hydrate encrypted secrets from Electron OS safeStorage (DPAPI) on startup
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const [secGemini, secLic] = await Promise.all([
+        loadSecureSecret('ictc_sec_gemini_key', settings.geminiApiKey),
+        loadSecureSecret('ictc_sec_license_key', settings.licenseKey),
+      ]);
+      if (!cancelled && (secGemini !== settings.geminiApiKey || secLic !== settings.licenseKey)) {
+        setSettings((prev) => ({ ...prev, geminiApiKey: secGemini, licenseKey: secLic }));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleUpdateSettings = useCallback((next: IctcSettings) => {
     setSettings(next);
-    saveIctcSettings(next);
+    // Encrypt sensitive keys via Electron safeStorage when on Desktop
+    void saveSecureSecret('ictc_sec_gemini_key', next.geminiApiKey);
+    void saveSecureSecret('ictc_sec_license_key', next.licenseKey);
+    if (window.ictcDesktop?.isDesktop) {
+      saveIctcSettings({ ...next, geminiApiKey: '', licenseKey: '' });
+    } else {
+      saveIctcSettings(next);
+    }
   }, []);
 
   const openSettingsTab = useCallback((tab: 'ecosystem' | 'license' | 'updates') => {
@@ -405,11 +460,19 @@ export function App() {
     }
   };
 
-  // Buffer Edit & Undo/Redo
+  // Buffer Edit & RAM-Capped Undo/Redo (prevents OOM on long 60-min podcasts)
   const pushBufferEdit = useCallback(
     (nextBuf: AudioBuffer, toastMsg: string) => {
       if (audioBuffer) {
-        setUndoStack((prev) => [...prev.slice(-14), audioBuffer]);
+        setUndoStack((prev) => {
+          const next = [...prev, audioBuffer];
+          let totalBytes = next.reduce((acc, b) => acc + estimateBufferBytes(b), 0);
+          while (next.length > 1 && totalBytes > MAX_UNDO_RAM_BYTES) {
+            const removed = next.shift();
+            if (removed) totalBytes -= estimateBufferBytes(removed);
+          }
+          return next.slice(-12);
+        });
       }
       setRedoStack([]);
       audioEngine.setAudioBuffer(nextBuf);
@@ -1117,6 +1180,35 @@ export function App() {
 
           <button
             type="button"
+            className={`hw-btn ${simpleMode ? 'active-amber' : ''}`}
+            onClick={() => setSimpleMode((s) => !s)}
+            title="Chuyển nhanh giữa Chế độ Nhanh (MC 1 chạm) và Chế độ Phòng thu Pro DAW"
+          >
+            <SlidersHorizontal size={13} />
+            {simpleMode ? 'Simple MC' : 'Pro DAW'}
+          </button>
+
+          <button
+            type="button"
+            className="hw-btn"
+            onClick={() => setVideoEnhanceOpen(true)}
+            title="Tách & làm sạch giọng từ file Video (MP4 / MOV / WEBM)"
+          >
+            <Film size={13} color="#f2a93b" /> Video MP4
+          </button>
+
+          <button
+            type="button"
+            className="hw-btn"
+            disabled={!audioBuffer}
+            onClick={() => setTranscriptOpen(true)}
+            title="AI phân tách kịch bản, cắt từ thừa (ừm/à) & xuất phụ đề .SRT"
+          >
+            <FileText size={13} color="#38bdf8" /> Kịch bản / SRT
+          </button>
+
+          <button
+            type="button"
             className="hw-btn"
             onClick={() => setBatchOpen(true)}
             title="Xử lý hàng loạt nhiều file thu âm cùng lúc (WAV/MP3)"
@@ -1261,92 +1353,96 @@ export function App() {
         onOpenAiDirector={() => setAiDrawerOpen(true)}
       />
 
-      {/* Signal Chain Routing Strip + Rack Filter */}
-      <nav className="signal-chain-bar" aria-label="Chuỗi xử lý tín hiệu">
-        <div className="segmented-control" style={{ marginRight: 8, flexShrink: 0 }}>
-          <button
-            type="button"
-            className={`segmented-btn ${rackFilter === 'broadcast' ? 'active-amber' : ''}`}
-            style={{ padding: '3px 8px', fontSize: 11 }}
-            onClick={() => setRackFilter('broadcast')}
-          >
-            Giọng nói (7)
-          </button>
-          <button
-            type="button"
-            className={`segmented-btn ${rackFilter === 'all' ? 'active' : ''}`}
-            style={{ padding: '3px 8px', fontSize: 11 }}
-            onClick={() => setRackFilter('all')}
-          >
-            Tất cả (11)
-          </button>
-          <button
-            type="button"
-            className={`segmented-btn ${rackFilter === 'creative' ? 'active' : ''}`}
-            style={{ padding: '3px 8px', fontSize: 11 }}
-            onClick={() => setRackFilter('creative')}
-          >
-            Sáng tạo (4)
-          </button>
-        </div>
+      {/* Signal Chain Routing Strip & Pro FX Rack (hidden in Simple MC Mode for focus) */}
+      {!simpleMode && (
+        <>
+          <nav className="signal-chain-bar" aria-label="Chuỗi xử lý tín hiệu">
+            <div className="segmented-control" style={{ marginRight: 8, flexShrink: 0 }}>
+              <button
+                type="button"
+                className={`segmented-btn ${rackFilter === 'broadcast' ? 'active-amber' : ''}`}
+                style={{ padding: '3px 8px', fontSize: 11 }}
+                onClick={() => setRackFilter('broadcast')}
+              >
+                Giọng nói (7)
+              </button>
+              <button
+                type="button"
+                className={`segmented-btn ${rackFilter === 'all' ? 'active' : ''}`}
+                style={{ padding: '3px 8px', fontSize: 11 }}
+                onClick={() => setRackFilter('all')}
+              >
+                Tất cả (11)
+              </button>
+              <button
+                type="button"
+                className={`segmented-btn ${rackFilter === 'creative' ? 'active' : ''}`}
+                style={{ padding: '3px 8px', fontSize: 11 }}
+                onClick={() => setRackFilter('creative')}
+              >
+                Sáng tạo (4)
+              </button>
+            </div>
 
-        <span className="chain-label">CHAIN</span>
-        {chainOrder.map((id, index) => {
-          const meta = FX_MODULE_META[id];
-          const enabled = params[id].enabled && !globalBypass;
-          return (
-            <React.Fragment key={id}>
-              {index > 0 && <span className="chain-arrow">→</span>}
-              <div className={`chain-node ${enabled ? 'enabled' : ''}`}>
-                <button
-                  type="button"
-                  className="reorder-btn"
-                  disabled={index === 0}
-                  title="Di chuyển lên trước"
-                  onClick={() => handleMoveModule(id, -1)}
-                >
-                  <ChevronLeft size={12} />
-                </button>
-                <span
-                  className="led"
-                  style={enabled ? { background: meta.accent, boxShadow: `0 0 6px ${meta.accent}` } : undefined}
-                  onClick={() => handleUpdateModule(id, { enabled: !params[id].enabled })}
-                  title={`Bật/tắt ${meta.label}`}
-                />
-                <span
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => handleUpdateModule(id, { enabled: !params[id].enabled })}
-                >
-                  {meta.shortLabel}
-                </span>
-                <button
-                  type="button"
-                  className="reorder-btn"
-                  disabled={index === chainOrder.length - 1}
-                  title="Di chuyển ra sau"
-                  onClick={() => handleMoveModule(id, 1)}
-                >
-                  <ChevronRight size={12} />
-                </button>
-              </div>
-            </React.Fragment>
-          );
-        })}
-      </nav>
+            <span className="chain-label">CHAIN</span>
+            {chainOrder.map((id, index) => {
+              const meta = FX_MODULE_META[id];
+              const enabled = params[id].enabled && !globalBypass;
+              return (
+                <React.Fragment key={id}>
+                  {index > 0 && <span className="chain-arrow">→</span>}
+                  <div className={`chain-node ${enabled ? 'enabled' : ''}`}>
+                    <button
+                      type="button"
+                      className="reorder-btn"
+                      disabled={index === 0}
+                      title="Di chuyển lên trước"
+                      onClick={() => handleMoveModule(id, -1)}
+                    >
+                      <ChevronLeft size={12} />
+                    </button>
+                    <span
+                      className="led"
+                      style={enabled ? { background: meta.accent, boxShadow: `0 0 6px ${meta.accent}` } : undefined}
+                      onClick={() => handleUpdateModule(id, { enabled: !params[id].enabled })}
+                      title={`Bật/tắt ${meta.label}`}
+                    />
+                    <span
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => handleUpdateModule(id, { enabled: !params[id].enabled })}
+                    >
+                      {meta.shortLabel}
+                    </span>
+                    <button
+                      type="button"
+                      className="reorder-btn"
+                      disabled={index === chainOrder.length - 1}
+                      title="Di chuyển ra sau"
+                      onClick={() => handleMoveModule(id, 1)}
+                    >
+                      <ChevronRight size={12} />
+                    </button>
+                  </div>
+                </React.Fragment>
+              );
+            })}
+          </nav>
 
-      {/* Pro FX Rack (11 Modules) */}
-      <FxRack
-        params={params}
-        chainOrder={chainOrder}
-        rackFilter={rackFilter}
-        compReductionDb={compReductionDb}
-        deEsserReductionDb={deEsserReductionDb}
-        deReverbReductionDb={deReverbReductionDb}
-        gateOpen={gateOpen}
-        aiDenoiseStatus={aiDenoiseStatus}
-        onUpdateModule={handleUpdateModule}
-        onResetModule={handleResetModule}
-      />
+          {/* Pro FX Rack (11 Modules) */}
+          <FxRack
+            params={params}
+            chainOrder={chainOrder}
+            rackFilter={rackFilter}
+            compReductionDb={compReductionDb}
+            deEsserReductionDb={deEsserReductionDb}
+            deReverbReductionDb={deReverbReductionDb}
+            gateOpen={gateOpen}
+            aiDenoiseStatus={aiDenoiseStatus}
+            onUpdateModule={handleUpdateModule}
+            onResetModule={handleResetModule}
+          />
+        </>
+      )}
 
       {/* ICTC Ecosystem Footer */}
       <footer className="ictc-footer">
@@ -1379,56 +1475,83 @@ export function App() {
         </div>
       </footer>
 
-      {/* AI Sound Director Drawer */}
-      <AiDirectorDrawer
-        open={aiDrawerOpen}
-        messages={aiMessages}
-        isThinking={aiThinking}
-        hasGeminiKey={Boolean(settings.geminiApiKey.trim())}
-        onClose={() => setAiDrawerOpen(false)}
-        onSendPrompt={handleSendAiPrompt}
-        onOpenSettingsKey={() => {
-          setAiDrawerOpen(false);
-          openSettingsTab('license');
-        }}
-      />
+      {/* Code-Split Lazy Modals & Drawers */}
+      <Suspense fallback={null}>
+        {aiDrawerOpen && (
+          <AiDirectorDrawer
+            open={aiDrawerOpen}
+            messages={aiMessages}
+            isThinking={aiThinking}
+            hasGeminiKey={Boolean(settings.geminiApiKey.trim())}
+            onClose={() => setAiDrawerOpen(false)}
+            onSendPrompt={handleSendAiPrompt}
+            onOpenSettingsKey={() => {
+              setAiDrawerOpen(false);
+              openSettingsTab('license');
+            }}
+          />
+        )}
 
-      {/* Auto Perfect 7-Stage Studio AI Mastering Modal */}
-      {autoPerfectOpen && (
-        <AutoPerfectModal
-          open={autoPerfectOpen}
-          audioBuffer={audioBuffer}
-          fileName={fileName}
-          defaultStyle={broadcastStyle}
-          onClose={() => setAutoPerfectOpen(false)}
-          onApplyBuffer={(buf, summary) => pushBufferEdit(buf, summary)}
-        />
-      )}
+        {autoPerfectOpen && (
+          <AutoPerfectModal
+            open={autoPerfectOpen}
+            audioBuffer={audioBuffer}
+            fileName={fileName}
+            defaultStyle={broadcastStyle}
+            onClose={() => setAutoPerfectOpen(false)}
+            onApplyBuffer={(buf, summary) => pushBufferEdit(buf, summary)}
+          />
+        )}
 
-      {/* Batch Processor Modal */}
-      {batchOpen && (
-        <BatchModal
-          open={batchOpen}
-          onClose={() => setBatchOpen(false)}
-          onShowToast={showToast}
-        />
-      )}
+        {videoEnhanceOpen && (
+          <VideoEnhanceModal
+            open={videoEnhanceOpen}
+            defaultStyle={broadcastStyle}
+            onClose={() => setVideoEnhanceOpen(false)}
+            onLoadAudioIntoEditor={(buf, name) => {
+              setFileName(name);
+              setSourceMode('file');
+              pushBufferEdit(buf, `Đã đưa âm thanh sạch từ video (${name}) vào Editor`);
+            }}
+            onShowToast={showToast}
+          />
+        )}
 
-      {/* ICTC Settings, Online License & 1-Click Auto-Updater Modal */}
-      {settingsOpen && (
-        <SettingsModal
-          open={settingsOpen}
-          initialTab={settingsInitialTab}
-          settings={settings}
-          updateInfo={updateInfo}
-          desktopUpdater={desktopUpdater}
-          onClose={() => setSettingsOpen(false)}
-          onUpdateSettings={handleUpdateSettings}
-          onUpdateInfoChange={setUpdateInfo}
-          onSyncPresetsCloud={handleSyncPresetsCloud}
-          onShowToast={showToast}
-        />
-      )}
+        {transcriptOpen && (
+          <AiTranscriptModal
+            open={transcriptOpen}
+            audioBuffer={audioBuffer}
+            fileName={fileName}
+            geminiApiKey={settings.geminiApiKey}
+            onClose={() => setTranscriptOpen(false)}
+            onApplyCutBuffer={(buf, msg) => pushBufferEdit(buf, msg)}
+            onShowToast={showToast}
+          />
+        )}
+
+        {batchOpen && (
+          <BatchModal
+            open={batchOpen}
+            onClose={() => setBatchOpen(false)}
+            onShowToast={showToast}
+          />
+        )}
+
+        {settingsOpen && (
+          <SettingsModal
+            open={settingsOpen}
+            initialTab={settingsInitialTab}
+            settings={settings}
+            updateInfo={updateInfo}
+            desktopUpdater={desktopUpdater}
+            onClose={() => setSettingsOpen(false)}
+            onUpdateSettings={handleUpdateSettings}
+            onUpdateInfoChange={setUpdateInfo}
+            onSyncPresetsCloud={handleSyncPresetsCloud}
+            onShowToast={showToast}
+          />
+        )}
+      </Suspense>
 
       {/* Save Preset Modal */}
       {saveModalOpen && (

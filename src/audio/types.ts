@@ -211,6 +211,8 @@ export interface IctcDesktopBridge {
   checkForUpdates: () => Promise<void>;
   downloadUpdate: () => Promise<void>;
   installUpdate: () => Promise<void>;
+  encryptSecret?: (plainText: string) => Promise<string>;
+  decryptSecret?: (stored: string) => Promise<string>;
   onUpdaterStatus: (cb: (status: DesktopUpdaterStatus) => void) => () => void;
 }
 

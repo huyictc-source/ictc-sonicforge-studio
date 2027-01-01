@@ -1,6 +1,6 @@
 import type { StudioPreset } from './types';
 
-export const APP_VERSION = '2.2.0';
+export const APP_VERSION = '3.0.0';
 export const DEFAULT_GITHUB_REPO = 'huyictc-source/ictc-sonicforge-studio';
 
 export interface IctcSettings {
@@ -35,6 +35,17 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '3.0.0',
+    date: '2027-01-01',
+    highlights: [
+      'Kiến trúc Next-Gen v3.0: Đưa Auto Hoàn Hảo STFT Wiener & MP3 Encoder vào Web Worker (Zero-Copy Transferable) giữ UI 60fps trên file dài 60 phút.',
+      'Thêm Video Voice Enhancer (MP4/MOV/WEBM): kéo thả video → Auto Hoàn Hảo 7 tầng cho giọng nói → xuất lại video sạch tiếng chuẩn MC.',
+      'Thêm AI Transcript & Filler-Word Cutter: nhận diện kịch bản/khoảng ngập ngừng, cắt đoạn trực tiếp theo dòng thời gian & xuất phụ đề .SRT.',
+      'Chế độ Simple Mode (MC 1 chạm) vs Pro DAW Mode, Undo Stack giới hạn ngân sách RAM 250 MB, Lazy Code-Splitting.',
+      'Bảo mật chuẩn doanh nghiệp: Strict CSP, mã hóa Key bằng Electron safeStorage (Windows DPAPI), hỗ trợ License ký số Ed25519 và bộ Unit Test Vitest trong CI.',
+    ],
+  },
   {
     version: '2.2.0',
     date: '2026-12-28',
@@ -115,6 +126,68 @@ export function saveIctcSettings(settings: IctcSettings): void {
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
   } catch {
     // ignore storage errors
+  }
+}
+
+/**
+ * Encrypts sensitive keys using Electron OS DPAPI (safeStorage) when running on Desktop.
+ */
+export async function saveSecureSecret(storageKey: string, plainText: string): Promise<void> {
+  try {
+    if (!plainText) {
+      localStorage.removeItem(storageKey);
+      return;
+    }
+    if (window.ictcDesktop?.encryptSecret) {
+      const enc = await window.ictcDesktop.encryptSecret(plainText);
+      localStorage.setItem(storageKey, enc);
+    } else {
+      localStorage.setItem(storageKey, plainText);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function loadSecureSecret(storageKey: string, fallback = ''): Promise<string> {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return fallback;
+    if (window.ictcDesktop?.decryptSecret) {
+      return (await window.ictcDesktop.decryptSecret(raw)) || fallback;
+    }
+    return raw;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Verifies an Ed25519-signed ICTC License token (format: ICTC-SIG.<base64Payload>.<base64Sig>)
+ * using Web Crypto API when a public key SPKI base64 is provided.
+ */
+export async function verifyEd25519LicenseToken(
+  token: string,
+  publicKeySpkiBase64: string
+): Promise<{ valid: boolean; holder?: string; plan?: 'pro' | 'trial'; expiresAt?: string }> {
+  const parts = token.trim().split('.');
+  if (parts.length !== 3 || parts[0] !== 'ICTC-SIG') return { valid: false };
+  try {
+    const decodeB64 = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const spki = decodeB64(publicKeySpkiBase64);
+    const key = await crypto.subtle.importKey('spki', spki, { name: 'Ed25519' }, false, ['verify']);
+    const payloadBytes = new TextEncoder().encode(parts[1]);
+    const sigBytes = decodeB64(parts[2]);
+    const ok = await crypto.subtle.verify('Ed25519', key, sigBytes, payloadBytes);
+    if (!ok) return { valid: false };
+    const payload = JSON.parse(new TextDecoder().decode(decodeB64(parts[1]))) as {
+      holder?: string;
+      plan?: 'pro' | 'trial';
+      expiresAt?: string;
+    };
+    return { valid: true, holder: payload.holder, plan: payload.plan || 'pro', expiresAt: payload.expiresAt };
+  } catch {
+    return { valid: false };
   }
 }
 

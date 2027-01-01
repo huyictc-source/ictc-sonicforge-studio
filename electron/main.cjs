@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, protocol, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, safeStorage, session, shell } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -109,6 +109,27 @@ function setupAutoUpdater() {
 
   ipcMain.handle('updater:install', async () => {
     autoUpdater.quitAndInstall(false, true);
+  });
+
+  // Encrypted Secret Storage via OS DPAPI / Keychain (safeStorage)
+  ipcMain.handle('secret:encrypt', (_event, plainText) => {
+    if (!plainText || typeof plainText !== 'string') return '';
+    if (!safeStorage.isEncryptionAvailable()) return `plain:${plainText}`;
+    const encrypted = safeStorage.encryptString(plainText);
+    return `enc:${encrypted.toString('base64')}`;
+  });
+
+  ipcMain.handle('secret:decrypt', (_event, stored) => {
+    if (!stored || typeof stored !== 'string') return '';
+    if (stored.startsWith('plain:')) return stored.slice(6);
+    if (stored.startsWith('enc:') && safeStorage.isEncryptionAvailable()) {
+      try {
+        return safeStorage.decryptString(Buffer.from(stored.slice(4), 'base64'));
+      } catch {
+        return '';
+      }
+    }
+    return stored;
   });
 }
 
